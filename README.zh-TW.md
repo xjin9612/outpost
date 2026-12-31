@@ -26,7 +26,7 @@
 
 ### 桌面版
 
-從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost-setup.exe`，安裝後按「建立環境」。更新、備份、還原、壓縮與清理 Docker 也在裡面，見 [桌面版](docs/spec/12-desktop.md)。
+從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost-setup.exe`，安裝後按「建立環境」。更新、備份、還原、壓縮、清理 Docker 與產生 `.wslconfig` 也在裡面，見 [桌面版](docs/spec/12-desktop.md)。
 
 安裝程式沒有數位簽章，Windows SmartScreen 會顯示警告；按「其他資訊」再按「仍要執行」。
 
@@ -101,7 +101,7 @@
 |---|---|
 | [windows/outpost.cmd](windows/outpost.cmd) | 一鍵安裝 |
 | [windows/compact.cmd](windows/compact.cmd) | 壓縮 WSL 的虛擬硬碟，把空間還給 Windows。從 [Releases](https://github.com/xjin9612/outpost/releases) 下載 `compact.cmd` 與 `compact.ps1`，放在同一個資料夾後雙擊 `compact.cmd` |
-| [windows/wslconfig.example](windows/wslconfig.example) | `.wslconfig` 範例：網路模式、記憶體與 CPU 上限 |
+| [windows/wslconfig.example](windows/wslconfig.example) | `.wslconfig` 範例：記憶體與 CPU 上限、網路模式、背景服務。桌面版可以依電腦規格產生一份 |
 
 `install.sh` 會設定 WSL 內的 `/etc/wsl.conf`，不會修改 Windows 的 `.wslconfig`。
 

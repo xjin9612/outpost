@@ -72,6 +72,8 @@ REPLIES = {
         {"key": "image:sha256:3@sha256:3", "kind": "untagged", "name": "65ad406b90f2", "created": "2025-09-16", "size": GB // 2},
         {"key": "image:sha256:4@sha256:4", "kind": "untagged", "name": "75ad406b90f2", "created": "2025-09-15", "size": GB // 4},
     ]},
+    "wsl_setup": {"memory": 32, "processors": 10, "windows": 26200, "installed": True, "wsl": [3, 0, 5],
+                  "existing": None, "target": "C:\\Users\\dev\\.wslconfig"},
     "docker_clean": {"removed": 3, "failed": 0, "freed": 4 * GB},
     "read_log": ["10:00:00  == node", "10:00:01  curl: (28) timed out", "10:00:02  end"],
 }
@@ -1046,16 +1048,388 @@ class DesktopTest(unittest.TestCase):
         expect(page.locator("h1")).to_have_text("Environments")
         self.assertEqual(page.evaluate("document.documentElement.style.getPropertyValue('--curio-scheme')"), "dark")
 
+    def config(self, page, existing=None, use="ide", keep=False, mirrored=False, lowest=False, **setup):
+        """不經過畫面，直接計算建議的設定檔。"""
+        setup = {**REPLIES["wsl_setup"], "existing": existing, **setup}
+        answers = {"use": use, "keep": keep, "mirrored": mirrored, "lowest": lowest}
+        return page.evaluate("async ([setup, answers]) => (await import('/js/wslconfig.js')).build(setup, answers)", [setup, answers])
+
+    def settings(self, built):
+        return [line["text"] for line in built["lines"] if line["kind"] in ("setting", "kept")]
+
+    def open_config(self, locale="zh-TW", **setup):
+        page = self.open(locale, wsl_setup={**REPLIES["wsl_setup"], **setup})
+        self.click(page, "settings")
+        self.click(page, "wslconfig")
+        page.wait_for_selector(".asks")
+        return page
+
+    def test_config_follows_the_computer(self):
+        page = self.open()
+        cases = [
+            (32, 10, "light", ["memory=24GB"]), (32, 10, "ide", ["memory=20GB"]), (32, 10, "heavy", ["processors=8"]),
+            # 不超過一半時沿用預設值，最多使用四分之三
+            (16, 8, "light", []), (24, 8, "light", ["memory=16GB"]), (8, 8, "light", []), (128, 32, "light", ["memory=96GB"]),
+            (64, 32, "heavy", ["memory=48GB", "processors=30"]), (32, 4, "heavy", []),
+        ]
+        for memory, processors, use, expected in cases:
+            with self.subTest(memory=memory, use=use):
+                built = self.config(page, use=use, memory=memory, processors=processors)
+                self.assertEqual(self.settings(built), expected)
+                self.assertEqual(built["text"] == "", not expected)
+        self.assertEqual(self.config(page, keep=True, mirrored=True, lowest=True)["text"], """[wsl2]
+# 記憶體上限。這台電腦可用 32 GB，留 12 GB 給 Windows
+memory=20GB
+# 讓 WSL 能用 127.0.0.1 連到 Windows 的程式
+networkingMode=mirrored
+
+[general]
+# 關掉終端機後，Docker 等背景服務繼續執行
+instanceIdleTimeout=-1
+
+[experimental]
+# 閒置時分批清掉快取，把記憶體還給 Windows
+autoMemoryReclaim=gradual
+""")
+
+    def test_config_leaves_out_what_the_versions_do_not_support(self):
+        page = self.open()
+        both = ["networkingMode=mirrored", "instanceIdleTimeout=-1"]
+        for setup, expected in (({"wsl": [2, 5, 3], "windows": 22000}, []), ({"wsl": [2, 5, 4], "windows": 22621}, both), ({"wsl": [3, 0, 0]}, both),
+                                ({"wsl": None, "installed": False}, both), ({"wsl": None}, both[:1])):
+            with self.subTest(**setup):
+                self.assertEqual(self.settings(self.config(page, keep=True, mirrored=True, memory=16, **setup)), expected)
+        # 不能使用的選項沒有辦法選，現有的值也不動
+        existing = "[wsl2]\nnetworkingMode=mirrored\n[general]\ninstanceIdleTimeout=-1"
+        self.assertEqual(self.config(page, existing, memory=16, wsl=None, windows=0)["text"], existing)
+
+    def test_config_changes_only_its_own_settings(self):
+        page = self.open()
+        existing = r"""# 公司電腦
+[WSL2] # 共用
+# 舊的上限
+Memory = 24GB # 之前的
+memory=8GB
+
+# 換過磁碟
+swapFile = "D:\\wsl #1\\swap.vhdx" # 放 D 槽
+kernelCommandLine=a \
+  b=1
+這行看不懂
+# networkingMode=nat
+
+[custom]
+networkingMode=none
+[experimental]
+networkingMode=mirrored
+ignoredPorts=3000,3001
+"""
+        expected = existing.replace("Memory = 24GB # 之前的", "# 記憶體上限。這台電腦可用 32 GB，留 12 GB 給 Windows\nMemory=20GB # 之前的")
+        for ending in ("\n", "\r\n"):
+            with self.subTest(ending=ending):
+                built = self.config(page, existing.replace("\n", ending), mirrored=True)
+                self.assertEqual(built["text"], expected)
+                self.assertEqual(built["changes"], [{"name": "Memory", "from": "24GB", "to": "20GB"}])
+                built = self.config(page, existing.replace("\n", ending))
+                self.assertEqual(built["text"], expected.replace("[experimental]\nnetworkingMode=mirrored\n", "[experimental]\n"))
+                self.assertEqual(built["changes"][1:], [{"name": "networkingMode", "from": "mirrored", "to": None}])
+
+    def test_config_leaves_a_matching_file_alone(self):
+        page = self.open()
+        for memory, existing in ((32, "[wsl2]\n# 每週執行大型建置\nmemory=20GB # 先確認其他服務"), (32, "[wsl2]\nmemory=21474836480"),
+                                 (16, "[wsl2]\n# 保留這段說明\n?看不懂的內容"), (16, (DIST.parent.parent / "windows/wslconfig.example").read_text(encoding="utf-8").strip())):
+            with self.subTest(existing[:40]):
+                built = self.config(page, existing, memory=memory)
+                self.assertEqual((built["text"], built["same"], built["changes"]), (existing, True, []))
+
+    def test_config_is_read_the_way_wsl_reads_it(self):
+        page = self.open()
+        firewall = lambda text: [risk["name"] for risk in self.config(page, text, memory=16)["risks"]] == ["firewall"]
+        cases = [
+            # 先出現的生效，[experimental] 與 [wsl2] 的同名設定是同一項
+            ("[experimental]\nfirewall=true\n[wsl2]\nfirewall=false", False), ("[experimental]\nfirewall=0\n[wsl2]\nfirewall=true", True),
+            ("[custom]\nfirewall=true\n[wsl2]\nfirewall=FALSE", True), ("firewall=false", False),
+            # 有語法錯誤的一行不算
+            ('[wsl2]\nfirewall="true\nfirewall=false', True), ("[wsl2]\nfirewall=\\false\nfirewall=false", True), ("[wsl2]\n[wsl-2]\nfirewall=false", False),
+            ("[wsl2]\n[wsl2-x]\nfirewall=false", True), ("[wsl2] # a\u2028b\nfirewall=false", True),
+            # 引號內的井字號不是註釋，反斜線接續到下一行
+            ('[wsl2]\nkernelCommandLine="a\\\n#b\\\nfirewall=false"', False), ("[wsl2]\nkernelCommandLine=a \\\nfirewall=false", False),
+            ("[wsl2]\nkernelCommandLine=a \\ \nfirewall=false", True), ('[wsl2]\nfirewall = "false" # x', True), ("[wsl2]\nfirewall=fal\\\nse", True),
+            ("# firewall=false", False),
+        ]
+        for text, expected in cases:
+            with self.subTest(text):
+                self.assertEqual(firewall(text), expected)
+
+    def test_config_reads_numbers_the_way_wsl_reads_them(self):
+        page = self.open()
+        for value, use, processors, expected in (("010", "heavy", 12, "010"), ("0xC", "heavy", 12, "10"), ("12", "heavy", 12, "10"), ("4", "heavy", 12, "4"),
+                                                 ("many", "heavy", 12, "10"), ("4", "ide", 12, "4"), ('" +4"', "heavy", 12, '" +4"'), ("99999999999", "heavy", 12, "10")):
+            with self.subTest(processors=value, use=use):
+                built = self.config(page, f"[wsl2]\nprocessors={value}", use=use, memory=16, processors=processors)
+                self.assertEqual(self.settings(built), [f"processors={expected}"])
+        for value in ("+20GB", '" 20GB"', "20480M", "21474836480"):
+            self.assertEqual(self.config(page, f"[wsl2]\nmemory={value}")["changes"], [])
+        # 單位要大寫，小寫的 WSL 不採用
+        self.assertEqual(self.config(page, "[wsl2]\nmemory=20gb")["changes"], [{"name": "memory", "from": "20gb", "to": "20GB"}])
+
+    def test_config_stays_the_same_when_it_is_opened_again(self):
+        page = self.open()
+        found = page.evaluate(r"""async () => {
+          const { answersFrom, build } = await import('/js/wslconfig.js');
+          const { setLanguage } = await import('/js/i18n.js');
+          const files = [null, '[wsl2]\nswap=0', '# x\n[wsl2]\n# y\nprocessors=4', '[wsl2]\nmemory=9GB\nmemory=8GB\nprocessors=99\nfirewall=false',
+            '[experimental]\nnetworkingMode=nat\nautoMemoryReclaim=disabled\n[wsl2]\nnetworkingMode=mirrored', '[general]\ninstanceIdleTimeout=60000'];
+          const wrong = [];
+          let total = 0;
+          for (const memory of [8, 15, 16, 24, 28, 32, 40, 64, 128]) for (const processors of [2, 4, 6, 10, 32]) for (const existing of files)
+          for (const use of ['light', 'ide', 'heavy']) for (let bits = 0; bits < 8; bits++) for (const recent of [true, false]) {
+            const setup = { memory, processors, windows: recent ? 26200 : 19045, installed: true, wsl: recent ? [3, 0, 5] : [2, 4, 4], existing, target: '' };
+            const answers = { use, keep: !!(bits & 1), mirrored: !!(bits & 2), lowest: !!(bits & 4) };
+            setLanguage('zh');
+            const first = build(setup, answers);
+            if (!first.text) continue;
+            total++;
+            const again = { ...setup, existing: first.text };
+            const second = build(again, answersFrom(again));
+            setLanguage('en');
+            const english = build(again, answers);
+            // 換語言時只更新這一頁寫的說明，不會多出一份
+            if (!second.same || english.changes.length || english.lines.length !== first.lines.length) wrong.push([setup, answers, first.text, second.text]);
+          }
+          return { total, wrong: wrong.slice(0, 3) };
+        }""")
+        self.assertGreater(found["total"], 5000)
+        self.assertEqual(found["wrong"], [])
+
+    def test_config_can_be_undone(self):
+        page = self.open()
+        for existing in ("[wsl2]\nswap=0\n", "[wsl2]\nswap=0", "# x\n\n[wsl2] # y\n\n[custom]\na=1\n", "[experimental]\nsparseVhd=false\n\n[wsl2]\n# z\n"):
+            with self.subTest(existing):
+                full = self.config(page, existing, use="heavy", keep=True, mirrored=True, lowest=True)
+                self.assertEqual(self.config(page, full["text"], memory=16)["text"], existing)
+
+    def test_config_keeps_the_comment_of_a_removed_setting(self):
+        page = self.open()
+        built = self.config(page, "[wsl2]\nmemory=8GB # 調整前請先確認\n", memory=16)
+        self.assertEqual(built["text"], "[wsl2]\n# 調整前請先確認\n")
+
+    def test_config_with_only_comments_left_stays_the_same(self):
+        page = self.open()
+        text = self.config(page, "# 個人備註\n[wsl2]\nmemory=20GB\n", use="heavy", processors=4)["text"]
+        self.assertEqual(text, "# 個人備註\n")
+        again = page.evaluate("async setup => { const { answersFrom, build } = await import('/js/wslconfig.js'); return build(setup, answersFrom(setup)) }",
+                              {**REPLIES["wsl_setup"], "processors": 4, "existing": text})
+        self.assertTrue(again["same"])
+
+    def test_config_does_not_revive_a_broken_last_line(self):
+        page = self.open()
+        for ending in ("\\ \n", "\\"):
+            with self.subTest(ending):
+                built = self.config(page, "[wsl2]\nfirewall=false" + ending, memory=16, keep=True)
+                self.assertTrue(built["text"].startswith("[wsl2]\nfirewall=false\\ \n"), built["text"])
+                self.assertEqual(built["risks"], [])
+        # 接續到檔案最後的空行，仍然有效
+        self.assertEqual(self.settings(self.config(page, "[wsl2]\nprocessors=4\\\n", memory=16, use="heavy")), ["processors=4\\\n"])
+
+    def test_config_shows_the_setting_that_takes_over(self):
+        page = self.open()
+        built = self.config(page, "[experimental]\nnetworkingMode=mirrored\n[wsl2]\nnetworkingMode=none\n", memory=16)
+        self.assertEqual(built["text"], "[wsl2]\nnetworkingMode=none\n")
+        self.assertEqual(built["changes"], [{"name": "networkingMode", "from": "mirrored", "to": "none"}])
+
+    def test_config_respects_values_chosen_by_the_user(self):
+        page = self.open()
+        existing = "[wsl2]\nprocessors=6\nnetworkingMode=none\n[general]\ninstanceIdleTimeout=60000\n[experimental]\nautoMemoryReclaim=dropCache"
+        for use, setup, cpu in (("ide", {}, "processors=6"), ("heavy", {}, "processors=6"), ("heavy", {"processors": 6}, "processors=4")):
+            with self.subTest(use=use, **setup):
+                found = self.settings(self.config(page, existing, use=use, **setup))
+                self.assertEqual([s for s in found if not s.startswith("memory")], [cpu, "networkingMode=none", "instanceIdleTimeout=60000", "autoMemoryReclaim=dropCache"])
+        found = self.settings(self.config(page, existing, keep=True, mirrored=True, lowest=True))
+        self.assertEqual(found, ["memory=20GB", "processors=6", "networkingMode=mirrored", "instanceIdleTimeout=-1", "autoMemoryReclaim=gradual"])
+
+    def test_config_warns_about_risky_settings_that_have_an_effect(self):
+        page = self.open()
+        cases = [
+            ("[wsl2]\nfirewall=true\nfirewall=false", {}, []),
+            # 使用鏡像網路時，WSL 一律啟用防火牆
+            ("[wsl2]\nfirewall=false", {"mirrored": True}, []),
+            ("[experimental]\nautoMemoryReclaim=Disabled\nsparseVhd=true", {}, ["autoMemoryReclaim", "sparseVhd"]),
+            ("[experimental]\nautoMemoryReclaim=disabled", {"lowest": True}, []), ("[wsl2]\nsparseVhd=true", {}, []),
+        ]
+        for existing, answers, expected in cases:
+            with self.subTest(existing, **answers):
+                self.assertEqual([risk["name"] for risk in self.config(page, existing, **answers)["risks"]], expected)
+
+    def test_config_page_starts_from_the_existing_file(self):
+        own = "[wsl2]\nmemory={}\nprocessors={}\nnetworkingMode=Mirrored\n[experimental]\nautoMemoryReclaim=gradual"
+        for existing, use, on in ((None, "IDE＋瀏覽器", ["keep"]), ("", "IDE＋瀏覽器", []), (own.format("24GB", 10), "一般使用", ["mirrored", "lowest"]),
+                                  (own.format("20480MB", 10), "IDE＋瀏覽器", ["mirrored", "lowest"]), (own.format("16GB", 8), "IDE＋瀏覽器", ["mirrored", "lowest"]),
+                                  ("[wsl2]\nprocessors=8\n[general]\ninstanceIdleTimeout=-1", "高記憶體用量", ["keep"])):
+            with self.subTest(existing):
+                page = self.open_config(existing=existing)
+                expect(page.locator("[data-key=use] [aria-checked=true]")).to_have_text(use)
+                self.assertEqual(page.evaluate("[...document.querySelectorAll('[data-switch]:checked')].map(e => e.dataset.switch)"), on)
+
+    def test_config_page_updates_and_copies(self):
+        page = self.open_config(existing="[wsl2]\nmemory=24GB\nfirewall=false\n")
+        expect(page.locator(".changed")).to_have_text("設定和現有的檔案相同")
+        expect(page.locator(".risks")).to_contain_text("firewall=false")
+        page.locator("[data-key=use]").get_by_text("IDE").click()
+        expect(page.locator(".changed")).to_have_text("memory 24GB → 20GB")
+        expect(page.locator("#allocation")).to_contain_text("12 GB")
+        mirrored = page.get_by_role("switch", name="使用鏡像網路")
+        mirrored.focus()
+        page.keyboard.press("Space")
+        expect(mirrored).to_be_focused()
+        expect(page.locator("#dockerNote")).to_contain_text("Docker")
+        expect(page.locator(".risks")).to_have_count(0)
+        expect(page.locator("#live")).to_contain_text("networkingMode=mirrored")
+        self.click(page, "copyConfig")
+        expect(page.locator("#message")).to_have_text("已複製設定檔內容。")
+        # Windows 的剪貼簿會把換行改成 CRLF
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n"),
+                         "[wsl2]\n# 記憶體上限。這台電腦可用 32 GB，留 12 GB 給 Windows\nmemory=20GB\n# 讓 WSL 能用 127.0.0.1 連到 Windows 的程式\nnetworkingMode=mirrored\nfirewall=false\n")
+        # 關掉之後，提醒重新出現，也會念出來
+        mirrored.press("Space")
+        expect(page.locator("#live")).to_contain_text("memory 24GB → 20GB")
+        expect(page.locator("#live")).to_contain_text("firewall=false Windows 防火牆不會過濾")
+
+    def test_config_is_saved_as_a_new_file(self):
+        page = self.open_config()
+        page.evaluate("window.replies.pick = { wait: true }")
+        self.click(page, "saveConfig")
+        page.wait_for_function("window.waiting?.length")
+        # 視窗開著時再按一次，不會打開第二個
+        self.click(page, "saveConfig")
+        self.answer(page, 0, "D:\\new.txt")
+        expect(page.locator("#message")).to_have_text("已存到 D:\\new.txt")
+        self.assertEqual(self.calls(page, "pick"), [{"what": "save", "default": "C:\\Users\\dev\\.wslconfig"}])
+        saved = self.calls(page, "save_config")
+        self.assertEqual((len(saved), saved[0]["path"]), (1, "D:\\new.txt"))
+        self.assertIn("instanceIdleTimeout=-1", saved[0]["text"])
+        # 取消時不存檔
+        page.evaluate("Object.assign(window.replies, { pick: null })")
+        self.click(page, "saveConfig")
+        self.assertEqual(len(self.calls(page, "save_config")), 1)
+        page.evaluate("Object.assign(window.replies, { pick: 'D:\\\\new.txt', save_config: { fault: { code: 'exists', detail: '' } } })")
+        self.click(page, "saveConfig")
+        expect(page.locator("#message")).to_contain_text("已經存在")
+        self.assertEqual(len(self.calls(page, "save_config")), 2)
+
+    def test_config_page_compares_with_the_file_it_just_saved(self):
+        page = self.open_config()
+        page.evaluate("window.replies.pick = window.replies.wsl_setup.target")
+        page.locator("[data-key=use]").get_by_text("一般使用").click()
+        page.evaluate("async () => { const { configFile } = await import('/js/wslview.js'); Object.assign(window.replies.wsl_setup, { existing: configFile().text, target: 'D:\\\\other' }) }")
+        self.click(page, "saveConfig")
+        expect(page.locator(".changed")).to_have_text("設定和現有的檔案相同")
+        expect(page.locator(".apply")).to_contain_text("後生效")
+        page.locator("[data-key=use]").get_by_text("IDE").click()
+        expect(page.locator(".changed")).to_have_text("memory 24GB → 20GB")
+        expect(page.locator(".apply")).to_contain_text("取代")
+        self.click(page, "saveConfig")
+        page.wait_for_function("window.calls.filter(c => c[0] === 'pick').length === 2")
+        self.assertEqual(self.calls(page, "pick")[1]["default"], "D:\\other")
+
+    def test_config_page_after_saving_uses_the_latest_file(self):
+        page = self.open_config(existing=None)
+        setup = REPLIES["wsl_setup"]
+        page.evaluate("Object.assign(window.replies, { pick: 'D:\\\\x', wsl_setup: { wait: true } })")
+        self.click(page, "saveConfig")
+        page.wait_for_function("window.waiting?.length === 1")
+        self.click(page, "settings")
+        self.click(page, "wslconfig")
+        self.answer(page, 1, {**setup, "existing": "[wsl2]\nswap=0\n"})
+        expect(page.locator(".editor")).to_contain_text("swap=0")
+        # 存檔後的讀取比較晚回來，不能蓋掉新的內容
+        self.answer(page, 0, setup)
+        expect(page.locator(".editor")).to_contain_text("swap=0")
+        # 存檔還沒完成就重新打開，後來才完成的存檔讀到的比較新
+        page.evaluate("Object.assign(window.replies, { save_config: { wait: true } })")
+        self.click(page, "saveConfig")
+        page.wait_for_function("window.waiting.length === 3")
+        self.click(page, "settings")
+        self.click(page, "wslconfig")
+        self.answer(page, 2, None)
+        self.answer(page, 4, {**setup, "existing": "[wsl2]\nswap=1\n"})
+        self.answer(page, 3, {**setup, "existing": "[wsl2]\nswap=0\n"})
+        expect(page.locator(".editor")).to_contain_text("swap=1")
+        page.evaluate("window.replies.save_config = null")
+        # 讀不到時說明檔案已經存好
+        page.evaluate("window.replies.wsl_setup = { fault: { code: 'system', detail: 'x' } }")
+        self.click(page, "saveConfig")
+        expect(page.locator("#message")).to_contain_text("沒有重新讀到")
+
+    def test_config_page_follows_the_wsl_version_after_saving(self):
+        page = self.open_config()
+        keep = page.get_by_role("switch", name="關掉終端機後，服務繼續執行")
+        expect(keep).to_be_checked()
+        page.evaluate("Object.assign(window.replies, { pick: 'D:\\\\x' }); window.replies.wsl_setup.wsl = null")
+        self.click(page, "saveConfig")
+        expect(keep).to_be_disabled()
+        expect(keep).not_to_be_checked()
+        expect(page.locator(".editor")).not_to_contain_text("instanceIdleTimeout")
+
+    def test_config_answers_survive_a_change_of_language(self):
+        page = self.open_config()
+        page.locator("[data-key=use]").get_by_text("一般使用").click()
+        page.get_by_role("switch", name="使用鏡像網路").check()
+        self.click(page, "settings")
+        page.locator("[data-key=lang]").get_by_text("English").click()
+        page.evaluate("window.replies.wsl_setup.target = 'D:\\\\other'")
+        self.click(page, "wslconfig")
+        expect(page.locator("[data-key=use] [aria-checked=true]")).to_have_text("Light use")
+        self.assertTrue(page.get_by_role("switch", name="Use mirrored networking").is_checked())
+        expect(page.locator(".editor")).to_contain_text("8 GB stays with Windows")
+
+    def test_config_page_explains_old_versions_and_defaults(self):
+        page = self.open_config(memory=16, windows=19045, wsl=[2, 4, 4])
+        for switch, reason in (("keep", "WSL 2.5.4"), ("mirrored", "22H2")):
+            self.assertTrue(page.locator(f"[data-switch={switch}]").is_disabled())
+            expect(page.locator(f"#{switch}Needs")).to_contain_text(reason)
+        expect(page.locator(".editor")).to_contain_text("預設值就很合適")
+        for action in ("copyConfig", "saveConfig"):
+            self.assertTrue(page.locator(f"[data-action={action}] button").is_disabled())
+        page.get_by_role("switch", name="將閒置記憶體用量降到最低").check()
+        self.assertFalse(page.locator("[data-action=saveConfig] button").is_disabled())
+        page = self.open_config(memory=16, existing="[wsl2]\nmemory=8GB")
+        expect(page.locator(".apply")).to_contain_text("可以刪除")
+
+    def test_config_page_does_not_disturb_other_work(self):
+        page = self.open(backup={"wait": True})
+        self.click(page, "backup")
+        self.fill(page, encrypt="secret", again="secret")
+        self.click(page, "startBackup")
+        page.wait_for_function("window.waiting?.length")
+        self.click(page, "settings")
+        page.evaluate("window.replies.wsl_setup = { fault: { code: 'system', detail: 'denied' } }")
+        self.click(page, "wslconfig")
+        expect(page.locator("#message")).to_contain_text("denied")
+        expect(page.locator("h1")).to_have_text("設定")
+        page.evaluate("setup => { window.replies.wsl_setup = setup }", REPLIES["wsl_setup"])
+        self.click(page, "wslconfig")
+        page.wait_for_selector(".asks")
+        self.click(page, "copyConfig")
+        expect(page.locator("#message")).to_have_text("已複製設定檔內容。")
+        page.get_by_role("switch", name="使用鏡像網路").focus()
+        self.answer(page, 0, [])
+        expect(page.get_by_role("switch", name="使用鏡像網路")).to_be_focused()
+        self.click(page, "settings")
+        self.click(page, "return")
+        expect(page.locator("main")).to_contain_text("已建立加密備份")
+
     def test_finished_compacting_does_not_leave_the_current_page(self):
         page = self.open(compact={"wait": True})
         self.click(page, "compact")
         self.click(page, "goCompact")
         page.wait_for_function("window.waiting?.length")
         self.click(page, "settings")
-        self.click(page, "logs")
+        self.click(page, "wslconfig")
+        page.wait_for_selector(".asks")
         self.answer(page, 0, None)
         expect(page.locator("#message")).to_have_text("壓縮完成")
-        expect(page.locator("h1")).to_have_text("日誌")
+        expect(page.locator("h1")).to_have_text("WSL 設定建議")
         self.click(page, "settings")
         self.click(page, "return")
         expect(page.locator("h1")).to_have_text("開發環境")
@@ -1115,6 +1489,36 @@ class DesktopTest(unittest.TestCase):
         self.answer(page, 1, ["newer"])
         self.answer(page, 0, ["older"])
         expect(page.locator("curio-terminal")).to_contain_text("newer")
+
+    def test_config_page_keeps_the_newest_successful_read(self):
+        setup = REPLIES["wsl_setup"]
+        older, newer = ({**setup, "wsl": None, "existing": f"[wsl2]\nswap={n}GB\n"} for n in (1, 2))
+
+        def reopen():
+            """存檔期間重新打開：第 1 次是打開時的讀取，第 2 次是存檔後的讀取"""
+            page = self.open_config(existing=None)
+            page.evaluate("Object.assign(window.replies, { pick: 'D:\\\\x', save_config: { wait: true }, wsl_setup: { wait: true } })")
+            for action in ("saveConfig", "settings", "wslconfig"):
+                self.click(page, action)
+            self.answer(page, 0, None)
+            page.wait_for_function("window.waiting.length === 3")
+            return page
+
+        for order in ((1, 2), (2, 1)):
+            with self.subTest("存檔後讀不到", order=order):
+                page = reopen()
+                for index in order:
+                    self.answer(page, index, *((older,) if index == 1 else ({"code": "system", "detail": "x"}, "reject")))
+                expect(page.locator(".editor")).to_contain_text("swap=1GB")
+                expect(page.locator(".editor")).not_to_contain_text("instanceIdleTimeout")
+        for result in ((older,), ({"code": "system", "detail": "x"}, "reject")):
+            with self.subTest("較舊的讀取比較晚回來", result=result):
+                page = reopen()
+                self.answer(page, 2, newer)
+                expect(page.locator(".asks")).to_have_count(0)
+                self.answer(page, 1, *result)
+                expect(page.locator(".editor")).to_contain_text("swap=2GB")
+                expect(page.locator("h1")).to_have_text("WSL 設定建議")
 
     def test_missed_success_does_not_replace_a_newer_failure(self):
         overview = {"wsl": "ok", "names": ["outpost", "dev"], "environments": [environment(), environment("dev")]}
@@ -1341,12 +1745,12 @@ class DesktopTest(unittest.TestCase):
         chinese = """() => { const found = []; const walk = n => { if (n.nodeType === 3) { if (/[\\u4e00-\\u9fff]/.test(n.data) &&
           n.parentElement?.getClientRects().length) found.push(n.data.trim()) } else if (!/^(STYLE|SCRIPT)$/.test(n.nodeName)) {
           if (n.shadowRoot) walk(n.shadowRoot); n.childNodes.forEach(walk) } }; walk(document.body); return found }"""
-        overflow = """() => [document.documentElement, ...document.querySelectorAll('.panel, .work, .rail, .scroller, footer, .facts > div, .toolRow, .picks li')]
+        overflow = """() => [document.documentElement, ...document.querySelectorAll('.panel, .work, .rail, .scroller, .heading, .editor, footer, .facts > div, .toolRow, .picks li')]
           .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className || e.tagName)"""
         shots = os.environ.get("SHOTS")
         for locale, size, scheme in (("zh-TW", (1040, 720), "light"), ("en-US", (1040, 720), "dark"), ("en-US", (800, 600), "light"), ("zh-TW", (800, 600), "dark"),
                                      ("zh-TW", (1920, 1080), "light")):
-            for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "docker", "volumes", "logs", "settings", "failed"):
+            for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
                 with self.subTest(locale=locale, size=size, view=view):
                     page = self.open(locale, size, scheme, job=job(index=8, state="failed", error="E: Unable to fetch", finished=9000) if view == "failed" else None)
                     if view in ("create", "tools", "extras"):
@@ -1359,6 +1763,10 @@ class DesktopTest(unittest.TestCase):
                     elif view == "volumes":
                         self.click(page, "docker")
                         self.click(page, "dockerKind:volume")
+                    elif view == "wslconfig":
+                        self.click(page, "settings")
+                        self.click(page, view)
+                        page.wait_for_selector(".asks")
                     elif view not in ("home", "failed"):
                         self.click(page, view)
                     page.wait_for_selector("[aria-busy=true].empty", state="detached")

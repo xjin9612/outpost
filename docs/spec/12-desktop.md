@@ -1,6 +1,6 @@
 # 桌面版
 
-在 Windows 用視窗操作 outpost：建立、更新、備份、還原、壓縮、清理 Docker，以及查看日誌。定位是開發環境安裝器，不是 WSL 管理工具。
+在 Windows 用視窗操作 outpost：建立、更新、備份、還原、壓縮、清理 Docker、產生 WSL 設定，以及查看日誌。定位是開發環境安裝器，不是 WSL 管理工具。
 
 ## 功能
 
@@ -14,6 +14,7 @@
 | 清理 Docker | 分四類列出可以清理的項目，勾選後逐項列出，確認才刪除；沒有標籤的 image 與建置快取預先勾選。清理的規則見 [05-config.md](05-config.md#清理-docker) |
 | 日誌 | 程式本身與每次操作的紀錄 |
 | 設定 | 語言、淺色或深色、程式版本；較新的正式版附上安裝程式後，可以開啟它的下載頁；程式不會自動更新 |
+| WSL 設定建議 | 從設定開啟。依這台電腦的規格與用法，產生附註釋的 `.wslconfig`，見[下方](#wsl-設定建議) |
 
 不做的項目：刪除環境（在 PowerShell 執行 `wsl --unregister <名稱>`）、管理其他 WSL、選擇工具版本、儲存密碼、安裝 AI 工具。
 
@@ -47,6 +48,31 @@ flowchart TD
 安裝的一定是畫面上確認過的版本。按下更新時正式版已經有變動，或未完成的更新沒有記下版本，就停止並重新確認。
 
 只更新這個環境選過的步驟，不完整的也會補齊。由使用者或 Docker Desktop 提供的工具不算選過。建立時沒有選的工具，不會因為更新而裝上；在指令列執行 `outpost update` 時則會執行全部步驟，用 `--skip` 跳過。
+
+## WSL 設定建議
+
+`.wslconfig` 由目前使用者的所有 WSL 2 共用，桌面版只提供複製與另存新檔，不自動修改，另存時也不覆蓋任何檔案。還沒有 `.wslconfig` 時，另存新檔預設在 `%UserProfile%`；已經有時，預設在下載資料夾，由使用者自己取代。
+
+只加入和預設值不同的設定，各項的理由見 [04-windows.md](04-windows.md#wslconfig)：
+
+| 設定 | 加入的條件 |
+|---|---|
+| `memory` | Windows 可用的實體記憶體（四捨五入到整數 GB），減去留給 Windows 的量，最多四分之三。一般使用留 8 GB，IDE 與瀏覽器留 12 GB，高記憶體用量留 16 GB。結果不超過一半時不加入，沿用 WSL 的預設值 |
+| `processors` | 選高記憶體用量，而且超過 4 個時，留 2 個給 Windows。原本就給得更少時不調高 |
+| `instanceIdleTimeout=-1` | 選擇讓服務繼續執行，而且 WSL 是 2.5.4 以上 |
+| `networkingMode=mirrored` | 選擇使用鏡像網路，而且 Windows 組建是 22621 以上 |
+| `autoMemoryReclaim=gradual` | 選擇把閒置記憶體用量降到最低 |
+
+已經有 `.wslconfig` 時，在原本的內容上修改：
+
+- 依現有的值選好答案，並列出和現有檔案的差異。
+- 只改上表的設定，其他設定、註釋、順序與看不懂的內容都不動。移除設定時，同一行後面的註釋也保留。
+- 關掉選項時，只移除上表的值。使用者自己填的其他值保留，例如 `networkingMode=none`；它原本因為重複而沒有作用時，會開始生效，並列在差異裡。
+- 版本不支援、或讀不到版本時，對應的選項不能使用，現有的值不動。
+- `firewall=false`、`autoMemoryReclaim=disabled`、`sparseVhd=true` 建議刪除，但不自動移除。使用鏡像網路時，`firewall=false` 沒有作用，不提醒。
+- 可以讀取 UTF-8，以及有 BOM 的 UTF-16LE；另存的檔案一律是 UTF-8。其他編碼，或只以 CR 換行的檔案，無法完整保留內容，不產生建議。
+
+註釋使用介面的語言。讀取檔案的規則和 WSL 相同：名稱不分大小寫，重複時採用第一個，有語法錯誤的一行略過（[configfile.cpp](https://github.com/microsoft/WSL/blob/master/src/shared/configfile/configfile.cpp)）。
 
 ## 中斷
 

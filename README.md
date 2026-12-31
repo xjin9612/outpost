@@ -26,7 +26,7 @@ The desktop app is available in English and Traditional Chinese. Messages from t
 
 ### Desktop app
 
-Download `outpost-setup.exe` from the [latest release](https://github.com/xjin9612/outpost/releases/latest), install it and press "Create environment". It also handles updates, backup, restore, disk compaction and Docker cleanup; see [the desktop app](docs/spec/12-desktop.md).
+Download `outpost-setup.exe` from the [latest release](https://github.com/xjin9612/outpost/releases/latest), install it and press "Create environment". It also handles updates, backup, restore, disk compaction, Docker cleanup and creating a `.wslconfig`; see [the desktop app](docs/spec/12-desktop.md).
 
 The installer is not signed, so Windows SmartScreen shows a warning. Click "More info", then "Run anyway".
 
@@ -101,7 +101,7 @@ See [the full list](docs/spec/01-tools.md). Versions of tools that don't come fr
 |---|---|
 | [windows/outpost.cmd](windows/outpost.cmd) | One-click installation |
 | [windows/compact.cmd](windows/compact.cmd) | Compacts the WSL virtual disk and gives the space back to Windows. Download `compact.cmd` and `compact.ps1` from [Releases](https://github.com/xjin9612/outpost/releases) into the same folder, then double-click `compact.cmd` |
-| [windows/wslconfig.example](windows/wslconfig.example) | Example `.wslconfig`: network mode, memory and CPU limits |
+| [windows/wslconfig.example](windows/wslconfig.example) | Example `.wslconfig`: memory and CPU limits, network mode, background services. The desktop app can create one that suits your PC |
 
 `install.sh` sets up `/etc/wsl.conf` inside WSL. It never changes `.wslconfig` on Windows.
 

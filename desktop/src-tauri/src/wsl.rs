@@ -78,15 +78,27 @@ pub fn output(args: &[&str]) -> String {
     wsl(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
+/// 沒有安裝或讀不到版本時是 None
+pub fn version() -> Option<[u32; 3]> {
+    // 沒有安裝 WSL 時，Windows 內建的 wsl.exe 會等待按鍵並開始安裝，所以先確認程式存在才呼叫
+    if program().exists() { parse_version(&output(&["--version"])) } else { None }
+}
+
 /// ok、old 或 missing
 pub fn state() -> &'static str {
-    // 沒有安裝 WSL 時，Windows 內建的 wsl.exe 會等待按鍵並開始安裝，所以先確認程式存在才呼叫
     if program().exists() {
-        return if parse_version(&output(&["--version"])) >= Some(MINIMUM) { "ok" } else { "old" };
+        return if version() >= Some(MINIMUM) { "ok" } else { "old" };
     }
-    let services = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Services");
-    let old = services.is_ok_and(|k| ["LxssManager", "WSLService"].iter().any(|s| k.open_subkey(s).is_ok()));
-    if old { "old" } else { "missing" }
+    if installed() { "old" } else { "missing" }
+}
+
+/// 包括 Windows 內建的舊版。查詢失敗時當作已經安裝
+pub fn installed() -> bool {
+    let missing = |service: &str| {
+        let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{service}"));
+        key.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    program().exists() || !["LxssManager", "WSLService"].into_iter().all(missing)
 }
 
 pub fn distros() -> Vec<Distro> {

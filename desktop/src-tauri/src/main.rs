@@ -6,6 +6,7 @@ mod fonts;
 mod logs;
 mod store;
 mod wsl;
+mod wslconfig;
 
 use engine::{Engine, Fault, Job, Request};
 use logs::{Entry, Logs};
@@ -278,6 +279,17 @@ fn docker_clean(engine: App, name: String, keys: Vec<String>) -> Result<Value, F
 }
 
 #[tauri::command(async)]
+fn wsl_setup(app: AppHandle) -> Result<wslconfig::Setup, Fault> {
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").ok_or_else(|| Fault::new("system", "USERPROFILE"))?);
+    wslconfig::read(&profile, Path::new(&backup_folder(app)))
+}
+
+#[tauri::command(async)]
+fn save_config(path: String, text: String) -> Result<(), Fault> {
+    wslconfig::save(Path::new(&path), &text)
+}
+
+#[tauri::command(async)]
 fn list_logs(engine: App) -> Vec<Entry> {
     engine.logs.list()
 }
@@ -344,7 +356,7 @@ fn pick(app: AppHandle, what: String, default: String) -> Option<String> {
     path.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
 }
 
-/// 備份的預設資料夾：下載資料夾，找不到時用使用者資料夾
+/// 備份與另存設定檔的預設資料夾：下載資料夾，找不到時用使用者資料夾
 #[tauri::command]
 fn backup_folder(app: AppHandle) -> String {
     let paths = app.path();
@@ -426,6 +438,8 @@ fn main() {
             compact,
             docker_list,
             docker_clean,
+            wsl_setup,
+            save_config,
             list_logs,
             read_log,
             open_logs,

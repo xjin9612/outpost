@@ -26,6 +26,9 @@ export function t(key: Key, data: Record<string, string> = {}): string {
   return text.replace(/\{(\w+)\}/g, (_, name: string) => data[name] ?? '');
 }
 
+/** 這句話在每一種語言的寫法 */
+export const every = (key: Key) => [zhTW[key], en[key]];
+
 export const num = (value: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(value);
 
 /** 數值與單位以不換行空格相連，不會拆到兩行 */

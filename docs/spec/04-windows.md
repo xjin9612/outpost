@@ -2,7 +2,7 @@
 
 ## .wslconfig
 
-`%UserProfile%\.wslconfig` 由目前 Windows 使用者的所有 WSL 2 共用，不影響 WSL 1。outpost 不自動修改，提供範例 [wslconfig.example](../../windows/wslconfig.example)。WSL 內的 `/etc/wsl.conf` 由 `install.sh` 設定，見 [01-tools.md](01-tools.md#系統與使用者設定)。
+`%UserProfile%\.wslconfig` 由目前 Windows 使用者的所有 WSL 2 共用，不影響 WSL 1。outpost 不自動修改，提供範例 [wslconfig.example](../../windows/wslconfig.example)，桌面版可以[依電腦規格產生](12-desktop.md#wsl-設定建議)。WSL 內的 `/etc/wsl.conf` 由 `install.sh` 設定，見 [01-tools.md](01-tools.md#系統與使用者設定)。
 
 修改後執行 `wsl --shutdown` 才會生效，這會停止所有 WSL 與 Docker Desktop。也可以從 Windows 開始功能表的「WSL Settings」修改。
 

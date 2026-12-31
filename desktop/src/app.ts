@@ -6,8 +6,9 @@ import {
   $, $$, btn, button, checks, closeDialog, context, count, dialog, esc, field, heading, icon, inline, nav, note, pair, panel, primary, reject, row,
   say, segment, small, waiting, warn, working,
 } from './ui.js';
+import { answerSwitch, answerUse, configFile, hasNewer, savedSetup, setSetup, syncWsl, waitForSetup, wslView } from './wslview.js';
 
-type View = 'home' | 'create' | 'progress' | 'backup' | 'details' | 'update' | 'compact' | 'docker' | 'settings' | 'logs';
+type View = 'home' | 'create' | 'progress' | 'backup' | 'details' | 'update' | 'compact' | 'docker' | 'settings' | 'logs' | 'wslconfig';
 type Theme = 'system' | 'light' | 'dark';
 type Page = 'basic' | 'tools' | 'extras' | 'review';
 type BackupPage = 'save' | 'saved' | 'restore' | 'preview' | 'restored';
@@ -84,6 +85,10 @@ let drawn: { view: View; html: string } | null = null;
 let pending = false;
 /** 正在等待回應、內容不能修改的畫面 */
 let held: View | null = null;
+/** 另存設定檔的視窗已經打開 */
+let saving = false;
+/** 每次讀取設定檔加一，用來分辨先後 */
+let setupRead = 0;
 /** 正在等待一定要讓使用者看到的結果，不能回首頁 */
 let locked = false;
 /** 看日誌或設定時錯過的訊息，返回時顯示 */
@@ -410,6 +415,7 @@ function settingsView(): string {
     `<div class="pref"><b>${t(key)}</b>${segment(key, [['system', t('system')], ...options], selected, t(key))}</div>`;
   return heading('settings', '', 'return') + panel(`<div class="settings">${setting('lang', Object.entries(LANGUAGES), language)}
     ${setting('theme', [['light', t('light')], ['dark', t('dark')]], theme)}
+    <div class="pref entry"><b>${t('wslConfig')}</b><div><span>${t('wslConfigEntry')}</span>${btn('wslconfig', 'openConfig', { icon: 'right' })}</div></div>
     <div class="pref about">${aboutText()}</div></div>`);
 }
 
@@ -442,6 +448,7 @@ function logsView(): string {
 const views: Record<View, () => string> = {
   home: homeView, create: createView, progress: progressView, backup: backupView, details: detailsView, update: updateView, compact: compactView,
   docker: () => dockerView(current), settings: settingsView, logs: logsView,
+  wslconfig: wslView,
 };
 
 function render(focus?: 'heading' | 'section') {
@@ -459,6 +466,7 @@ function render(focus?: 'heading' | 'section') {
   }
   if (view === 'logs') scrollToEnd('curio-terminal');
   if (view === 'docker') syncAll();
+  if (view === 'wslconfig') syncWsl();
   hold();
   const rail = $('.rail');
   if (rail && scrolled) rail.scrollTop = scrolled;
@@ -540,7 +548,7 @@ async function lock<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** 可以從任何畫面打開，不影響原本畫面的內容 */
-const isAside = (target: View) => target === 'logs' || target === 'settings';
+const isAside = (target: View) => target === 'logs' || target === 'settings' || target === 'wslconfig';
 
 /** 正在看日誌或設定時，返回後再顯示一次 */
 function tell(show: () => void) {
@@ -648,7 +656,7 @@ async function checkInstaller() {
 }
 
 /** 日誌與設定返回時回到原本的畫面，輸入的內容還在 */
-function aside(target: 'logs' | 'settings', task?: Load) {
+function aside(target: 'logs' | 'settings' | 'wslconfig', task?: Load) {
   if (!isAside(view)) back = view;
   void go(target, task);
 }
@@ -827,6 +835,38 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     void checkInstaller();
   },
   openWeb: id => api.openWeb(id || null),
+  wslconfig: () => {
+    const own = ++setupRead;
+    waitForSetup();
+    aside('wslconfig', async () => {
+      const next = await api.wslSetup().catch(error => {
+        if (hasNewer(own)) return null;
+        throw error;
+      });
+      return () => setSetup(next, own);
+    });
+  },
+  copyConfig: async () => {
+    await navigator.clipboard.writeText(configFile().text).then(() => say(t('configCopied')), () => say(t('configCopyFailed')));
+  },
+  saveConfig: async () => {
+    if (saving) return;
+    saving = true;
+    try {
+      const { text, target } = configFile();
+      const path = await api.pick('save', target);
+      if (!path) return;
+      await api.saveConfig(path, text);
+      say(t('configSaved', { path }));
+      const own = ++setupRead;
+      const next = await api.wslSetup().catch(() => null);
+      if (next) {
+        if (!savedSetup(next, own) && view === 'wslconfig') render('heading');
+      } else if (own === setupRead) say(t('configSavedOnly', { path }));
+    } finally {
+      saving = false;
+    }
+  },
   return: goBack,
 
   create: () => {
@@ -1114,7 +1154,7 @@ async function act(action: string, trigger?: CurioElement) {
 }
 
 /** 其他操作還在進行時也能用 */
-const ALWAYS = ['dismiss', 'logs', 'settings', 'return', 'home', 'askStop'];
+const ALWAYS = ['dismiss', 'logs', 'settings', 'return', 'home', 'askStop', 'wslconfig', 'copyConfig', 'saveConfig'];
 
 document.addEventListener('action', event => {
   const trigger = event.target as CurioElement;
@@ -1159,6 +1199,7 @@ document.addEventListener('toggle', event => {
 function choose(element: CurioElement) {
   const { key } = element.dataset;
   const value = element.dataset.values?.split(',')[element.at] ?? '';
+  if (key === 'use') return answerUse(value);
   if (key === 'onlyBad') {
     onlyBad = value === 'bad';
     const shown = logs.find(e => e.id === record);
@@ -1190,6 +1231,7 @@ document.addEventListener('change', event => {
   const element = event.target as CurioElement;
   const { detail } = event as CustomEvent<{ value?: string; values?: string[]; tags?: string[] }>;
   if (element.matches('.picks input')) pick(event.target as HTMLInputElement);
+  else if (element.matches('[data-switch]')) answerSwitch(event.target as HTMLInputElement);
   else if (element.matches('curio-segment')) choose(element);
   else if (element.matches('curio-choice')) select(element, detail.values ?? []);
   else if (element.matches('curio-tags')) {

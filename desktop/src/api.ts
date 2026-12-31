@@ -101,6 +101,22 @@ export interface LogEntry {
   state: JobState;
 }
 
+export interface WslSetup {
+  /** Windows 可以使用的實體記憶體（GB），不含硬體保留的部分 */
+  memory: number;
+  processors: number;
+  /** Windows 的組建編號 */
+  windows: number;
+  /** 有沒有安裝 WSL，包括 Windows 內建的舊版 */
+  installed: boolean;
+  /** 沒有安裝或讀不到版本時是 null */
+  wsl: [number, number, number] | null;
+  /** 現有的 .wslconfig；沒有檔案時是 null */
+  existing: string | null;
+  /** 建議的存檔位置，不會是現有的檔案 */
+  target: string;
+}
+
 export interface Fault {
   code: string;
   detail: string;
@@ -131,6 +147,9 @@ export const api = {
   compact: (name: string, sparse: boolean) => call<void>('compact', { name, sparse }),
   dockerList: (name: string) => call<DockerUsage>('docker_list', { name }),
   dockerClean: (name: string, keys: string[]) => call<Cleaned>('docker_clean', { name, keys }),
+  wslSetup: () => call<WslSetup>('wsl_setup'),
+  /** 檔案已經存在時失敗，不覆蓋 */
+  saveConfig: (path: string, text: string) => call<void>('save_config', { path, text }),
   listLogs: () => call<LogEntry[]>('list_logs'),
   readLog: (id: string) => call<string[]>('read_log', { id }),
   about: () => call<{ version: string; web: boolean }>('about'),

@@ -112,8 +112,8 @@ curio-field{vertical-align:top}
 #dialog .targets li li{display:flex;justify-content:space-between;gap:16px;font:13px/1.8 var(--mono)}
 #dialog .targets strong{flex:none;font-weight:500}
 #dialog .note{margin:0 0 20px}
-.about>div{display:flex;align-items:center;gap:12px}
-.about curio-button{margin-left:auto}
+.about>div,.entry>div{display:flex;align-items:center;gap:12px}
+.about curio-button,.entry curio-button{margin-left:auto}
 .about small{color:var(--pine)}
 .file{display:flex;align-items:start;gap:8px}
 .file curio-button{margin-top:28px}
@@ -228,6 +228,68 @@ curio-logs{margin-top:8px;--log-height:100%}
 .logView p{font-size:14px}
 curio-terminal{display:block;max-width:none;flex:1;min-height:120px;--deep:var(--subtle)}
 .logsPage{grid-template-columns:clamp(240px,32%,360px) minmax(0,1fr)}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.title{flex:1;min-width:0;margin-left:4px}
+.title p{margin-top:4px}
+.specs{display:flex;margin:0}
+.specs div{padding:0 20px}
+.specs div:last-child{padding-right:4px}
+.specs div+div{border-left:1px solid var(--border)}
+.specs dt{font-size:13px;color:var(--muted)}
+.specs dd{margin:4px 0 0;font:600 16px/1.25 var(--mono)}
+.columns{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,45%) minmax(0,1fr)}
+.columns .line{justify-content:space-between}
+.asks{border-right:1px solid var(--line);padding-bottom:8px}
+.asks h2,.result h2{margin:0}
+.asks curio-segment{margin-top:16px;width:100%}
+#allocation{margin:16px 0}
+#allocation p{font-size:13px;white-space:nowrap}
+#allocation b{margin-left:8px;font:600 16px var(--mono);color:var(--ink)}
+#allocation small{margin-left:8px}
+#allocation .meter{margin-top:8px;height:12px}
+.option{border-top:1px solid var(--line)}
+.option label{display:flex;align-items:center;gap:16px;padding:12px 0;cursor:pointer}
+.option label>span{flex:1;min-width:0;display:grid;gap:4px}
+.option b{font-weight:600}
+.option .needs{display:flex;align-items:center;gap:4px;font-size:13px;font-weight:600}
+.option .needs svg{width:16px;height:16px}
+.option:has(:disabled) label{cursor:default}
+.option:has(:disabled) b{color:var(--muted)}
+.option input{appearance:none;position:relative;flex:none;margin:0;width:40px;height:22px;border-radius:11px;border:1.5px solid var(--muted);background:var(--subtle);cursor:inherit;transition:background .15s}
+.option input:before{content:"";position:absolute;top:2.5px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--muted);transition:transform .15s}
+.option input:checked{border-color:var(--pine);background:var(--pine)}
+.option input:checked:before{transform:translateX(17px);background:var(--curio-on-accent)}
+.option input:disabled{opacity:.5}
+.option .warn{margin-bottom:12px}
+.wslconfig .warn{padding:8px 12px}
+.wslconfig .warn p{font-size:13px}
+.result{display:flex;flex-direction:column;gap:16px;overflow:hidden}
+.result small{flex:none}
+.editor{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--subtle);overflow:hidden}
+.editor>.line{justify-content:flex-start;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.editor>.line svg{color:var(--pine)}
+.editor>.line code{font-weight:600}
+.editor>.line small{margin-left:auto}
+.changed{flex:none;max-height:72px;overflow:auto;margin:0;padding:8px 16px;list-style:none;border-bottom:1px solid var(--line);font:13px/1.5 var(--mono);color:var(--pine)}
+.editor pre{flex:1;min-height:0;overflow:auto;margin:0;padding:12px 16px;white-space:normal}
+.editor pre code{display:block;min-height:1.6em;line-height:1.6;white-space:pre-wrap}
+.editor .section{color:var(--pine);font-weight:700}
+.editor .comment{color:var(--muted)}
+.editor .setting b{color:var(--pine)}
+.editor .kept{margin-left:-10px;padding-left:8px;border-left:2px solid var(--curio-edge)}
+.editor h3{font-size:16px;margin:0}
+.editor :focus-visible,.risks:focus-visible{outline-offset:-3px}
+.risks{flex:none;max-height:42%;overflow:auto}
+.risks .note{font-weight:600}
+.risks p+p{margin-top:4px}
+.risks code{font-size:13px;font-weight:600}
+.wslconfig footer{flex-wrap:nowrap}
+footer curio-button[disabled]{opacity:.5}
+.apply{flex:1;min-width:0}
+.apply p:first-child{color:var(--ink)}
+.apply code{padding:2px 4px;font-size:13px;background:var(--hover);border-radius:4px;white-space:nowrap}
+.apply .note{margin-top:4px;color:var(--amber);font-size:13px}
+main:has(.wslconfig)~.message{bottom:112px}
 #dialog{width:min(480px,calc(100vw - 48px));padding:24px;border:1px solid var(--line);border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 2px 8px #1018201c,0 20px 60px #10182029}
 #dialog::backdrop{background:#10182066}
 #dialog p{margin:12px 0 24px}
@@ -249,6 +311,12 @@ curio-terminal{display:block;max-width:none;flex:1;min-height:120px;--deep:var(-
   .facts>div{gap:8px}
   .restoreGrid .machine{width:28%}
   .pair{gap:12px}
+  .specs div{padding:0 12px}
+  .asks,.result,.wslconfig footer{padding-inline:20px}
+  .title p,.option small{font-size:13px}
+  .wslconfig .scroller h2{font-size:18px}
+  .editor pre,.editor>.line,.changed{padding-inline:12px}
+  .editor pre code{font-size:13px}
 }
 @media(max-height:690px){
   :root{--pad:24px}
@@ -275,6 +343,24 @@ curio-terminal{display:block;max-width:none;flex:1;min-height:120px;--deep:var(-
   .basic .pair:first-of-type{margin-bottom:8px}
   main:has(.basic){padding-block:16px}
   .job.failed .scroller{gap:8px}
+  .wslconfig .scroller{padding-block:16px}
+  .wslconfig .scroller h2{margin:0}
+  .wslconfig .asks{padding-bottom:0}
+  .asks curio-segment{margin-top:8px}
+  #allocation{margin:8px 0 12px}
+  .option label{padding:8px 0}
+  .option label>span{gap:0}
+  .option .warn{margin-bottom:8px}
+  .option:has(:disabled) small{display:none}
+  .result{gap:8px}
+  .editor>.line{padding-block:8px}
+  .changed{max-height:56px}
+  .settings{padding-block:16px}
+  .pref+.pref{margin-top:16px}
+}
+@media(forced-colors:active){
+  .option input{appearance:auto}
+  .option input:before{display:none}
 }
 
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
