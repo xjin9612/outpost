@@ -36,4 +36,5 @@ outpost 是公開的通用專案，使用者可能是同事、陌生人，或自
 
 - 行為有變就同步修改 `docs/spec/`；尚未實作的功能只寫在 [09-roadmap.md](docs/spec/09-roadmap.md)，或明確標示尚未實作。
 - 使用台灣繁體中文與全形標點，描述現況，不寫修改過程。
+- `README.md` 是英文，`README.zh-TW.md` 是繁體中文，兩份內容要相同。`SECURITY.md` 只有英文。
 - `.cmd`、`.ps1` 用 CRLF。`.ps1` 存成 UTF-8 with BOM，否則 Windows PowerShell 5.1 會讀成亂碼；`.cmd` 不能有 BOM。

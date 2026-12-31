@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="640" viewBox="0 0 1280 640">
+  <desc>湖畔山崖上的青綠帳篷亮起終端機提示字元，象徵開發者在 WSL 紮下第一座前哨站。</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#E1F3F2"/>
+      <stop offset=".78" stop-color="#F9FCF8"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#FFBC59"/>
+      <stop offset="1" stop-color="#FFE4A3"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#C8F0E5"/>
+      <stop offset="1" stop-color="#70CCBC"/>
+    </linearGradient>
+    <linearGradient id="canvas" x2=".25" y2="1">
+      <stop stop-color="#64E3BD"/>
+      <stop offset=".95" stop-color="#2BB39A"/>
+    </linearGradient>
+    <linearGradient id="fly" x2=".3" y2="1">
+      <stop stop-color="#209C8B"/>
+      <stop offset="1" stop-color="#13646A"/>
+    </linearGradient>
+    <path id="fir" d="M0 0-17 47-9 44-26 80-15 77-35 117-6 112-5 136H5L6 112 35 117 15 77 26 80 9 44 17 47Z"/>
+    <path id="bird" d="M0 0Q12-1 20 8Q26-6 44-9Q30-2 22 15Q12 4 0 0Z"/>
+  </defs>
+
+  <path fill="url(#sky)" d="M0 0H1280V640H0Z"/>
+  <circle cx="834" cy="197" r="102" fill="url(#sun)"/>
+  <g fill="#FFFFFF" opacity=".9">
+    <path d="M486 110Q488 105 517 105H583Q598 78 625 88Q650 43 697 68Q716 78 724 97H749Q772 97 773 110Z"/>
+    <path d="M1110 85Q1119 74 1140 74H1172Q1181 55 1202 60Q1229 22 1270 54L1280 66V85Z"/>
+    <path d="M702 249Q710 241 731 241H744Q757 223 777 233Q800 210 824 238H841Q855 238 858 246Z"/>
+  </g>
+  <g fill="#526B79">
+    <use xlink:href="#bird" transform="translate(705 161) rotate(9) scale(.84)"/>
+    <use xlink:href="#bird" transform="translate(722 132) rotate(-5) scale(.59)"/>
+    <use xlink:href="#bird" transform="translate(770 166) rotate(15) scale(.45)"/>
+  </g>
+
+  <path fill="#C6E3E3" d="M620 452 731 366 776 334 899 193 941 214 1040 126 1105 207 1203 134 1280 206V467H591Z"/>
+  <path fill="#90BABB" d="M683 454 792 368 892 285 982 156 1008 143 1061 76 1153 184 1178 178 1280 254V460Z"/>
+  <path fill="#67949F" d="M1061 76 1096 190 1078 176 1109 275 1158 330 1280 372V254L1178 178 1153 184Z"/>
+  <path fill="#FFFFFF" d="M927 235 982 156 1008 143 1061 76 1153 184 1121 172 1094 149 1099 184 1062 145 1038 183 1035 159 989 198 995 179Z"/>
+  <path fill="#D6E9EB" d="M1061 76 1153 184 1121 172 1094 149 1099 184 1062 145 1071 147Z"/>
+  <path fill="#69AEA8" d="M591 462Q754 423 804 339T940 275L1094 321 1280 236V472Z"/>
+  <path fill="#478689" d="M449 469Q587 439 670 432T857 381L1067 404 1280 277V475Z"/>
+  <g fill="#478689">
+    <use xlink:href="#fir" transform="translate(741 369) scale(.41)"/>
+    <use xlink:href="#fir" transform="translate(779 319) scale(.8)"/>
+    <use xlink:href="#fir" transform="translate(797 348) scale(.56)"/>
+    <use xlink:href="#fir" transform="translate(708 389) scale(.32)"/>
+  </g>
+  <path fill="url(#lake)" d="M0 466H1280V640H0Z"/>
+  <path fill="#A0D6CE" d="M0 466H569L324 482 395 489 0 515Z"/>
+  <path fill="#FFFFFF" d="M175 466H737L348 472ZM253 505H629L334 512ZM45 535H310L135 542ZM432 488H678L591 493ZM259 571H442L329 578Z" opacity=".86"/>
+  <path fill="#699D9D" d="M0 437Q83 441 161 466L285 477 0 481Z"/>
+  <path fill="#356674" d="M0 481 120 515 150 531 301 554 0 565Z"/>
+  <g fill="#356674">
+    <use xlink:href="#fir" transform="translate(13 396) scale(.89)"/>
+    <use xlink:href="#fir" transform="translate(48 442) scale(.7)"/>
+    <use xlink:href="#fir" transform="translate(81 475) scale(.45)"/>
+    <use xlink:href="#fir" transform="translate(105 466) scale(.57)"/>
+    <use xlink:href="#fir" transform="translate(138 499) scale(.37)"/>
+  </g>
+
+  <g fill="#275463">
+    <use xlink:href="#fir" transform="translate(1284 139) scale(2.65)"/>
+    <use xlink:href="#fir" transform="translate(1206 209) scale(1.94)"/>
+    <use xlink:href="#fir" transform="translate(1150 296) scale(1.36)"/>
+    <use xlink:href="#fir" transform="translate(705 381) scale(.72)"/>
+    <use xlink:href="#fir" transform="translate(667 413) scale(.5)"/>
+  </g>
+  <use xlink:href="#fir" transform="translate(1252 255) scale(1.7)" fill="#203E51"/>
+  <path fill="#2E3D4F" d="M1280 394 1166 421 970 436 774 442 633 460 571 487 592 538 518 560 470 596 363 640H1280Z"/>
+  <path fill="#3E6070" d="M571 487 727 503 695 556 672 536 632 610 635 578 542 640H363L470 596 518 560 592 538Z"/>
+  <path fill="#283747" d="M727 503 706 594 745 561 769 640H617L680 531 695 556ZM844 531 905 524 825 638ZM1070 515 1280 468V640H958L1042 584Z"/>
+  <path fill="#227E78" d="M1280 394 1166 421 970 436 774 442 633 460 571 487 750 529 968 510 1082 532 1280 491Z"/>
+  <path fill="#49B79C" d="M571 487 633 460 774 442 984 435 1163 454 1043 485 780 496 699 486 741 503Z"/>
+  <path fill="#195961" d="M749 471 913 492 1239 462 1194 441 970 413Z"/>
+
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1028 182 1050 139M1028 182 1006 139" stroke="#167369" stroke-width="16"/>
+    <path fill="url(#fly)" stroke="#176C6C" stroke-width="9" d="M918 197 1032 177 1194 442 1074 470Z"/>
+    <path fill="#2BB39A" d="M918 193 1032 172 1194 442 1018 205Z"/>
+    <path fill="#11545F" d="M1011 335 1194 442 1074 470Z"/>
+    <path d="M1032 178 1194 442" fill="none" stroke="#50C7A9" stroke-width="6"/>
+    <path d="M916 196 881 136M916 196 951 136" stroke="#249D88" stroke-width="26"/>
+    <path d="M918 193 950 137" stroke="#43C8A7" stroke-width="22"/>
+    <path d="M916 194 1075 469H757Z" fill="url(#canvas)" stroke="#2BB39A" stroke-width="18"/>
+    <path d="M757 469 916 194 1075 469" stroke="#71E3BD" stroke-width="10" fill="none"/>
+    <path fill="#18937F" d="M767 463 877 390 827 469ZM1066 463 955 390 1005 469Z"/>
+    <path d="M819 469 916 273 1013 469Z" fill="#1D6969"/>
+    <path d="M826 469 916 288 1006 469Z" fill="#2E3D4F"/>
+    <path d="M916 288 1006 469 967 469Z" fill="#253347"/>
+    <path d="M882 383 909 406 882 429M929 433H963" fill="none" stroke="#FFFFFF" stroke-width="21"/>
+    <path d="M836 333 701 474M997 334 1136 478" stroke="#FFF5CE" stroke-width="4" fill="none"/>
+    <path d="M707 480 693 464M1131 484 1145 467" stroke="#2E3D4F" stroke-width="9"/>
+    <path d="M689 464 695 459M1143 463 1149 468" stroke="#FFBE62" stroke-width="7"/>
+  </g>
+  <path fill="#193644" d="M0 519 80 547 142 556 251 603 318 610 408 640H0ZM760 640 897 605 957 614 1066 567 1119 572 1203 518 1280 502V640Z"/>
+  <path fill="#275562" d="M960 614 1066 567 1119 572 1203 518 1280 502 1196 540 1220 545 1112 598 1060 590Z"/>
+  <path fill="#193644" d="M1133 587Q1183 555 1165 506Q1184 518 1189 543Q1196 498 1216 478Q1217 511 1202 532Q1231 501 1255 505L1232 552Z"/>
+
+  <g font-family="Noto Sans, Liberation Sans, sans-serif" fill="#2E3D4F">
+    <text x="71" y="261" font-size="148" font-weight="800" letter-spacing="-5">outpost</text>
+    <text x="78" y="351" font-size="35" font-weight="500">A complete dev environment on WSL</text>
+  </g>
+  <text x="78" y="405" font-family="Noto Sans CJK TC, sans-serif" font-size="32" fill="#30616A">把乾淨的 WSL 裝成完整的開發環境</text>
+</svg>
