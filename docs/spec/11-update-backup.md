@@ -80,3 +80,12 @@ exclude = ["node_modules", "target", "*.log"]
 |---|---|
 | `outpost status` | 目前版本、各步驟的狀態、實際安裝的版本、備份設定。狀態是 `complete`、`missing` 或 `skipped`，由 `install.sh --dry-run` 有沒有要做的事判斷；`selected` 表示執行過這個步驟；由使用者或 Docker Desktop 提供的工具不算 |
 | `outpost update --check` | 目前與最新的版本，以及有變動的步驟，包括會重新安裝的指令與設定檔 |
+
+## 發佈正式版
+
+1. 在 [CHANGELOG.md](../../CHANGELOG.md) 把 `Unreleased` 的內容移到 `## [主版.次版.修訂] - YYYY-MM-DD`，合併後確認 `main` 的 CI 通過。內容以英文撰寫，也是 GitHub Release 的說明。
+2. 在 GitHub 的 Actions 頁面對 `main` 手動執行 Release，只建置安裝程式，不發佈。下載產物中的 `outpost-setup.exe`，確認可以安裝與開啟；它的版本是 `0.0.0`。
+3. 建立並推送 `v主版.次版.修訂` 格式的 tag。推送後，`outpost update` 立刻就能取得該版本。
+4. [release.yml](../../.github/workflows/release.yml) 再跑一次 CI，通過後以該版的變更紀錄建立 GitHub Release，附上 `outpost-setup.exe`、`outpost.cmd`、`compact.cmd`、`compact.ps1`。
+
+已發佈的 tag 不移動，有問題時發佈新的版本。

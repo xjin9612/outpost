@@ -18,7 +18,7 @@
 | [08-risks.md](08-risks.md) | 已知風險 |
 | [09-roadmap.md](09-roadmap.md) | 待確認事項 |
 | [10-brand.md](10-brand.md) | 命名與圖示 |
-| [11-update-backup.md](11-update-backup.md) | `outpost update`、`export`、`import`、`import-ssh` |
+| [11-update-backup.md](11-update-backup.md) | `outpost update`、`export`、`import`、`import-ssh`；發佈正式版 |
 | [12-desktop.md](12-desktop.md) | 桌面版 |
 | [wsl-ide-setup.md](../wsl-ide-setup.md) | 專案放在 WSL 時的 IDE 設定 |
 

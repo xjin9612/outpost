@@ -1,0 +1,44 @@
+# 和 docs/spec/02-install-script.md 的版本規則相同，只採用發佈滿 14 天的版本；安全更新不受 cooldown 限制
+# 主版本更新不併入群組，各自一個 PR
+# 不在這裡的手動升級：versions.env 要同時換 SHA256；ci.yml 的 Playwright 版本不在相依清單裡
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /desktop
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      npm:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directory: /desktop/src-tauri
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      cargo:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14

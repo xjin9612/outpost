@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to outpost are documented here.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+First release.
+
+### Installation
+- Turns a clean Ubuntu 26.04 WSL into a development environment: Node.js, Java, Python, git, Docker and common command-line tools
+- Three ways to install: the desktop app, the one-click script `outpost.cmd`, or by hand
+- Every step can run again. What is already done is skipped, and most of your existing settings are kept
+- Versions that don't come from apt are pinned. Downloads from GitHub Releases are checked against their SHA256
+
+### Commands
+- `outpost update` installs the latest release, and `outpost status` shows what is installed and what is missing
+- `outpost export` and `outpost import` back up and restore your personal settings in an encrypted file
+- `outpost import-ssh` copies SSH keys from Windows and sets the right permissions
+- `outpost-docker` removes unused Docker data, and `outpost-tmp` cleans up `/tmp`, after you confirm
+- `notify` shows a Windows notification, and can send it to Telegram while you are away
+
+### Desktop app
+- Creates, updates, backs up, restores and compacts environments, and cleans up Docker, in English and Traditional Chinese
+- An installation that stops halfway can be continued
+- Suggests a `.wslconfig` that suits your PC and how you use it. It never changes your existing file
+- Every operation keeps a log that you can read in the app
+
+[Unreleased]: https://github.com/xjin9612/outpost/commits/main

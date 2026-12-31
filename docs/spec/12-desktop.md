@@ -85,7 +85,7 @@ npm ci
 npm run tauri build
 ```
 
-Rust 版本固定在 [rust-toolchain.toml](../../rust-toolchain.toml)，rustup 會自動安裝。
+Rust 版本固定在 [rust-toolchain.toml](../../rust-toolchain.toml)，rustup 會自動安裝。Node.js 的主版本寫在 [desktop/.node-version](../../desktop/.node-version)，fnm 等版本管理工具可以讀取；介面測試使用的 Python 寫在 [desktop/.python-version](../../desktop/.python-version)。
 
 | 測試 | 執行 |
 |---|---|
@@ -95,3 +95,7 @@ Rust 版本固定在 [rust-toolchain.toml](../../rust-toolchain.toml)，rustup �
 - 文字放在 `desktop/src/locales/`。新增語言時複製 `en.ts`，缺少任何一句都無法編譯。語言名稱寫在 `desktop/src/i18n.ts` 的 `LANGUAGES`，用該語言自己的寫法。
 - 環境變數 `OUTPOST_REPO` 可指定其他 git 來源，供測試與 fork 使用。版本查詢與下載頁都用這個來源；不是 GitHub 時沒有下載頁，設定頁不顯示按鈕。
 - `desktop/static/curio/` 是 [curiobox](https://github.com/xjin9612/curiobox) 的元件，為了多語系修改過。
+
+## 發佈
+
+推送正式版的 tag 後，[release.yml](../../.github/workflows/release.yml) 建置安裝程式 `outpost-setup.exe`，版本號取自 tag。安裝程式只裝給目前的使用者，沒有數位簽章，第一次執行時 Windows SmartScreen 會顯示警告。移除桌面版時，保留環境紀錄與日誌，也不影響已建立的 WSL。

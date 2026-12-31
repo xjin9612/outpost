@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # 手動執行只建置安裝程式，不發佈
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  desktop:
+    needs: ci
+    runs-on: windows-2025
+    timeout-minutes: 40
+    # 給使用者的安裝程式從乾淨的環境建置，不使用快取
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: desktop/.node-version
+      # 版本號由 tag 決定，不寫在原始碼裡；手動執行時是 0.0.0
+      - run: |
+          npm ci
+          $number = if ($env:GITHUB_EVENT_NAME -eq 'push') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          $version = @{ version = $number } | ConvertTo-Json
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\version.json", $version)
+          npm run tauri -- build --config "$env:RUNNER_TEMP\version.json" -- --locked
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe outpost-setup.exe
+        working-directory: desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: outpost-setup
+          path: desktop/outpost-setup.exe
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: [ci, desktop]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: outpost-setup
+      # 說明取自 CHANGELOG.md 的這一版，沒有寫就不發佈
+      - run: |
+          awk -v title="## [${GITHUB_REF_NAME#v}]" '/^## /{on = index($0, title) == 1; next} /^\[.*\]: /{next} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" outpost-setup.exe windows/outpost.cmd windows/compact.cmd windows/compact.ps1 \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
