@@ -2,7 +2,7 @@
 
 把官方的 Ubuntu 26.04 WSL 裝成完整的開發環境。
 
-技術棧：bash、Python 標準函式庫。授權：MIT。repo 公開。
+技術棧：bash、Python 標準函式庫、PowerShell。授權：MIT。repo 公開。
 
 ## 文件索引
 
@@ -11,6 +11,7 @@
 | [01-tools.md](01-tools.md) | 收錄清單、作用、系統設定 |
 | [02-install-script.md](02-install-script.md) | 安裝腳本：步驟、參數、版本 |
 | [03-first-boot.md](03-first-boot.md) | 安裝後：家目錄、後續步驟 |
+| [04-windows.md](04-windows.md) | Windows 端：`.wslconfig`、壓縮虛擬硬碟、一鍵安裝、字型 |
 | [05-config.md](05-config.md) | 設定檔、通知、`/tmp` 監控、清理 Docker |
 | [06-kitbag.md](06-kitbag.md) | 與 kitbag 的分工 |
 | [07-testing.md](07-testing.md) | 測試 |
@@ -42,7 +43,7 @@
 | 個人資料（帳號名稱、ssh 金鑰、git 身分） | repo 公開 |
 | 公司網路設定（CA 憑證、proxy、內部套件庫） | 各公司不同 |
 | 工作專用工具（kubectl 等） | 不是每個人都需要 |
-| Windows 端軟體（Windows Terminal 等） | 屬於 kitbag |
+| Windows 端軟體（Windows Terminal 等） | 屬於 kitbag；Nerd Font 例外，見 [04-windows.md](04-windows.md#nerd-font) |
 
 ## 與其他 repo 的關係
 

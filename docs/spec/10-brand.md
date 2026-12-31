@@ -6,6 +6,7 @@
 |---|---|
 | repo 名 | `outpost` |
 | 發行版預設名稱 | `outpost` |
+| Windows 一鍵安裝腳本 | `outpost.cmd` |
 
 名稱意為「前哨站」：Linux 在 Windows 境內的據點。同系列 repo：kitbag（Windows 裝機工具）、loadout（AI agent 的 skill 管理器與個人環境）。
 

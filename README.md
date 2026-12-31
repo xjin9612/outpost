@@ -6,6 +6,12 @@
 
 ## 安裝
 
+### 一鍵安裝
+
+從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost.cmd`，雙擊後依提示輸入。名稱與安裝位置都可以自己決定，不影響已有的 WSL。
+
+### 手動安裝
+
 1. 在 PowerShell 建立新的 WSL，依提示設定帳號與密碼：
 
    ```powershell
@@ -22,6 +28,8 @@
    ```
 
 3. 在 PowerShell 執行 `wsl --terminate outpost`，再重開終端機。
+
+提示列不需要特殊字型。`eza --icons` 的圖示需要 Nerd Font：一鍵安裝時可以選擇安裝，再到 Windows Terminal 選用它。
 
 ## 內容
 
@@ -63,6 +71,16 @@
 - 第一次修改設定檔前，備份成 `<檔名>.outpost-bak`。
 - `~/.bashrc` 只管理 `# >>> outpost >>>` 到 `# <<< outpost <<<` 之間的內容，自己的設定寫在區塊外。
 
+## Windows 端
+
+| 檔案 | 用途 |
+|---|---|
+| [windows/outpost.cmd](windows/outpost.cmd) | 一鍵安裝 |
+| [windows/compact.cmd](windows/compact.cmd) | 壓縮 WSL 的虛擬硬碟，把空間還給 Windows。從 [Releases](https://github.com/xjin9612/outpost/releases) 下載 `compact.cmd` 與 `compact.ps1`，放在同一個資料夾後雙擊 `compact.cmd` |
+| [windows/wslconfig.example](windows/wslconfig.example) | `.wslconfig` 範例：網路模式、記憶體與 CPU 上限 |
+
+`install.sh` 會設定 WSL 內的 `/etc/wsl.conf`，不會修改 Windows 的 `.wslconfig`。
+
 ## 目錄
 
 | 目錄 | 內容 |
@@ -70,6 +88,7 @@
 | `scripts/` | `install.sh` 與各安裝步驟 |
 | `lib/` | 安裝到系統的指令：`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker`、`open`、`cf` |
 | `config/` | 安裝的設定檔 |
+| `windows/` | 在 Windows 執行的腳本與範例 |
 | `tests/` | 安裝測試、單元測試、冒煙測試 |
 | `docs/` | 規格與 IDE 設定 |
 
@@ -83,7 +102,7 @@
 tests/run.sh
 ```
 
-單元測試不需要 Docker：`tests/test_tools.py`。檢查已安裝的環境用 `outpost status`。
+單元測試不需要 Docker：`tests/test_tools.py`。Windows 腳本的測試在 Windows PowerShell 執行：`tests/test_windows.ps1`。檢查已安裝的環境用 `outpost status`。
 
 ## 授權
 

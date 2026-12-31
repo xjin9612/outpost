@@ -1,0 +1,29 @@
+# 目前使用者的所有 WSL 2 共用的設定。複製到 %UserProfile%\.wslconfig，執行 wsl --shutdown 後生效，這會停止所有 WSL 與 Docker Desktop。
+# 需要哪一項就拿掉該行行首的 #，沒開的項目用 WSL 的預設值。完整說明：https://learn.microsoft.com/en-us/windows/wsl/wsl-config
+
+[wsl2]
+# 記憶體上限，預設是實體記憶體的一半。至少留 8 GB 給 Windows；16 GB 以下的電腦用預設值
+# memory=16GB
+
+# CPU 上限，預設使用全部。Windows 忙不過來時，留 2 個給它
+# processors=6
+
+# 記憶體用完時使用的磁碟空間，預設是記憶體上限的四分之一，進位到整數 GB
+# swap=8GB
+
+# 讓 WSL 也能用 127.0.0.1 連到 Windows 的程式；需要 Windows 11 22H2 以上。
+# WSL 內的 Docker 容器長時間傳輸時可能中斷：https://github.com/microsoft/WSL/issues/11819
+# networkingMode=mirrored
+
+[general]
+# 關掉終端機後，Docker 等背景服務繼續執行；需要 WSL 2.5.4 以上。預設約 15 秒後停止
+# instanceIdleTimeout=-1
+
+[experimental]
+# 閒置時分批清掉快取，把記憶體占用壓到最低。預設的 dropCache 每次閒置只清一次；不要設成 disabled
+# autoMemoryReclaim=gradual
+
+# 刪除檔案後自動把空間還給 Windows，只影響之後新建的 WSL。
+# WSL 仍標示為實驗功能，並有磁碟寫滿後損毀的回報：https://github.com/microsoft/WSL/issues/41837
+# 建議不啟用，改用 compact.cmd 手動壓縮
+# sparseVhd=true

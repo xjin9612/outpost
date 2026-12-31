@@ -77,4 +77,4 @@ flowchart TD
 - 每一項刪除前都再核對一次。標籤有變動、同名的 volume 已換成另一個、或開始被容器使用的項目不刪除，並列出原因。
 - image 的大小只算它獨有的部分，和其他 image 共用的部分不計入。同一個 image 的標籤列在同一項，一起移除。
 - Docker Desktop 的內容由 Windows 與所有 WSL 共用，在任何一個 WSL 清理都會影響其他環境。
-- 清理後，虛擬硬碟的檔案不會變小。Docker 裝在 WSL 內時，再壓縮該 WSL 的虛擬硬碟。Docker Desktop 的虛擬硬碟由它自己管理，outpost 不處理。
+- 清理後，虛擬硬碟的檔案不會變小。Docker 裝在 WSL 內時，再壓縮該 WSL 的虛擬硬碟，見 [04-windows.md](04-windows.md#壓縮虛擬硬碟)。Docker Desktop 的虛擬硬碟由它自己管理，outpost 不處理。

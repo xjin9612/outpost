@@ -5,6 +5,7 @@
 | 單元測試 | 設定檔解析、匯出與匯入、通知管道的選擇、`/tmp` 門檻與清理條件、Docker 的清理範圍、`common.sh` 修改檔案的函式；不真的發通知 | `tests/test_tools.py` |
 | 安裝測試 | 在乾淨的 `ubuntu:26.04` 容器執行以下項目 | `tests/run.sh`，需要 Docker |
 | 冒煙測試 | 逐一確認指令、版本與設定 | `bash -lic tests/smoke.sh`，安裝後的 WSL 也能執行；只用在剛完成的完整安裝：用過 `--skip`、改過預設版本或保留既有工具時，會列為失敗，改用 `outpost status` 檢查；沒有安裝 docker 時略過 |
+| Windows 測試 | `outpost.cmd` 的輸入檢查、WSL 狀態判斷、傳給 `wsl.exe` 的參數與各步驟失敗時的處理、`compact.ps1` 的確認流程；以替身執行，不動到真正的 WSL | `tests/test_windows.ps1`，在 Windows PowerShell 5.1 執行 |
 | 靜態檢查 | shell 腳本沒有警告 | `shellcheck` |
 
 安裝測試依序確認：
@@ -28,5 +29,7 @@
 
 - 以 `systemctl --user mask` 停用 `outpost-tmp.timer` 後，更新不會重新啟用。
 - `outpost-tmp.timer` 定時執行並跳出 Windows 通知。
+- `windows/outpost.cmd` 從建立 WSL 到冒煙測試全部完成。
 - `~/win`、`~/Downloads` 連到正確位置。
+- `windows/compact.cmd` 分別對一般與稀疏的虛擬硬碟執行，資料沒有遺失。
 - Docker 服務可以執行容器，Windows 能連到容器的連接埠。

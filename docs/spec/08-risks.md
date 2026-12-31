@@ -4,7 +4,7 @@
 |---|---|---|
 | 供應鏈攻擊 | 工具新版被植入惡意程式 | 只採用發佈滿 14 天的版本；GitHub Release 的下載核對 SHA256 |
 | 下載來源失效 | 安裝當下才下載，任一來源中斷就無法完成 | GitHub Release、SDKMAN、JDK 與 Maven 下載失敗時自動重試；步驟可重跑，已完成的會跳過 |
-| WSL 版本不足 | `--name`、`--location` 需要新版 WSL | 安裝說明要求先執行 `wsl --update` |
+| WSL 版本不足 | `--name`、`--location` 需要新版 WSL | `outpost.cmd` 先檢查並提示 `wsl --update` |
 | Ubuntu 套件改名 | 新版 Ubuntu 會改套件或指令名稱 | `install.sh` 只接受 26.04；冒煙測試逐一執行指令 |
 | 個人資料外洩 | repo 公開 | 每次提交前檢查個人資料與祕密；設定檔不放 token |
 | 匯出檔外洩 | 內容可能有 token 與 SSH 金鑰 | 一律以密碼加密；SSH 金鑰要另外指定 |
