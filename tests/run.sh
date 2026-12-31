@@ -91,6 +91,61 @@ in_box test -d "/home/ubuntu/.sdkman/candidates/java/${JAVA_VERSIONS%% *}" || fa
 # shellcheck disable=SC2016
 in_box dpkg-query -W -f='${db:Status-Status}' docker.io 2> /dev/null | grep -qx installed && fail '在已有 docker-ce 時安裝了 docker.io'
 
+echo '## 匯出與匯入'
+# age 從終端機讀密碼，用 script 提供
+typed() { in_box bash -c "(sleep 2; echo test-pass; sleep 1; echo ${2:-test-pass}; sleep 1; echo y) | script -qec '$1' /dev/null"; }
+in_box bash -c 'mkdir -p ~/scripts/app/node_modules && echo hi > ~/scripts/app/a.sh && touch ~/scripts/app/node_modules/x'
+typed 'outpost export /tmp/b.age' different > /dev/null && fail '兩次密碼不同時應該失敗'
+in_box test ! -e /tmp/b.age || fail '失敗時留下了匯出檔'
+typed 'outpost export /tmp/b.age' > /dev/null || fail '匯出失敗'
+in_box bash -c 'head -c 21 /tmp/b.age | grep -q age-encryption.org' || fail '匯出檔沒有加密'
+in_box bash -c 'echo changed > ~/scripts/app/a.sh; rm ~/scripts/app/node_modules/x'
+in_box bash -c "(sleep 2; echo test-pass; sleep 3; echo y) | script -qec 'outpost import /tmp/b.age' /dev/null" > /dev/null || fail '匯入失敗'
+[[ $(in_box bash -c 'cat ~/scripts/app/a.sh ~/.local/state/outpost/replaced-*/scripts/app/a.sh; ls ~/scripts/app/node_modules') == $'hi\nchanged' ]] || fail '匯入結果不正確'
+
+in_box bash -c 'rm ~/scripts/app/a.sh'
+listed=$(in_box bash -c "(sleep 2; echo test-pass; sleep 3) | script -qec 'outpost import /tmp/b.age --list' /dev/null" | sed 's/\x1b\[[A-Z]//g; s/\r//g' | tail -1)
+[[ $listed == *'"new": ["scripts/app/a.sh"], "replace": [], "skip": []}' ]] || fail "變更清單不正確：$listed"
+in_box test ! -e scripts/app/a.sh || fail '--list 寫入了檔案'
+in_box bash -c "(sleep 2; echo test-pass; sleep 3) | script -qec 'outpost import /tmp/b.age --yes' /dev/null" > /dev/null || fail '--yes 匯入失敗'
+in_box test -e scripts/app/a.sh || fail '--yes 沒有還原'
+
+echo '## 從舊版更新'
+in_box bash -c "set -e; mkdir /tmp/release; cd /tmp/release; cp -r $SRC/. .; rm -rf .git; git init -q
+    commit() { git add -A; git -c user.name=t -c user.email=t@t commit -qm x; git tag \$1; }
+    echo '# old' >> lib/open; commit v0.9.0
+    cp $SRC/lib/open lib/open; commit v0.10.0
+    echo broken > scripts/install.sh; commit v0.11.0-rc1"
+update() { in_box env OUTPOST_REPO=/tmp/release outpost update --only cli; }
+in_box git -C /tmp/release tag -d v0.10.0 > /dev/null
+update > /dev/null
+in_box grep -q '^# old' /usr/local/bin/open || fail '沒有安裝舊版'
+in_box git -C /tmp/release tag v0.10.0 HEAD~1
+[[ $(in_box env OUTPOST_REPO=/tmp/release outpost update --check) == '{"current": "v0.9.0", "latest": "v0.10.0", "steps": ["cli"]}' ]] || fail '版本比較不正確'
+code=0; in_box env OUTPOST_REPO=/tmp/release outpost update --to v0.9.5 --only cli > /dev/null || code=$?
+(( code == 3 )) || fail "版本和確認的不同時應該停止：$code"
+in_box env OUTPOST_REPO=/tmp/release outpost update --only cli --typo 2> /dev/null && fail '不認得的選項應該停止'
+in_box env OUTPOST_REPO=/tmp/release outpost update --help > /dev/null || fail '無法顯示說明'
+[[ $(in_box bash -c 'git -C ~/.local/share/outpost describe --tags') == v0.9.0 ]] || fail '沒有更新時不應該取得新版'
+in_box grep -q '^# old' /usr/local/bin/open || fail '版本和確認的不同時仍然更新'
+[[ $(in_box env OUTPOST_REPO=/tmp/release outpost update --to v0.10.0 --only cli) == *'outpost v0.10.0'* ]] || fail '沒有選到最新的正式版'
+in_box git -C /tmp/release tag -f v0.10.0 v0.9.0 > /dev/null
+update > /dev/null 2>&1 && fail '同名標籤指向不同 commit 時應該停止'
+in_box git -C /tmp/release tag -d v0.10.0 > /dev/null
+in_box env OUTPOST_REPO=/tmp/release outpost update --to v0.10.0 --only cli > /dev/null || fail '已經取得的版本應該可以繼續安裝'
+in_box cmp $SRC/lib/open /usr/local/bin/open || fail '更新後內容不正確'
+
+echo '## 以 JSON 輸出狀態'
+in_box sudo rm /usr/local/bin/yq
+status=$(in_box outpost status) || fail '無法讀取狀態'
+in_box python3 -c 'import json, sys
+status = json.loads(sys.argv[1])
+states = {name: step["state"] for name, step in status["steps"].items()}
+selected = all(step["selected"] for step in status["steps"].values())
+if status["version"] != "v0.10.0" or states.pop("cli") != "missing" or set(states.values()) != {"complete"} or not selected:
+    sys.exit(f"狀態不正確：{status}")' "$status"
+in_box $SRC/scripts/install.sh --only cli > /dev/null
+
 echo '## 空的目錄清單'
 in_box bash -c 'printf "[dirs]\ncreate = []\n" > ~/.config/outpost/config.toml'
 in_box $SRC/scripts/install.sh --only shell > /dev/null

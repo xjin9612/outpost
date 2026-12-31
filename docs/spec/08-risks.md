@@ -7,4 +7,5 @@
 | WSL 版本不足 | `--name`、`--location` 需要新版 WSL | 安裝說明要求先執行 `wsl --update` |
 | Ubuntu 套件改名 | 新版 Ubuntu 會改套件或指令名稱 | `install.sh` 只接受 26.04；冒煙測試逐一執行指令 |
 | 個人資料外洩 | repo 公開 | 每次提交前檢查個人資料與祕密；設定檔不放 token |
+| 匯出檔外洩 | 內容可能有 token 與 SSH 金鑰 | 一律以密碼加密；SSH 金鑰要另外指定 |
 | Docker 服務衝突 | 多個發行版共用同一個網路 | 偵測到其他發行版的 Docker 服務、Docker Desktop 的整合或已有的 Docker 時跳過 |

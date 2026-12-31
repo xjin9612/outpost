@@ -26,6 +26,13 @@ DEFAULTS = {
             "max_percent": 50,
         },
     },
+    "backup": {
+        "include": ["~/.config/outpost", "~/.config/tg-bots", "~/.gitconfig", "~/scripts"],
+        "exclude": [
+            "node_modules", "target", ".venv", "venv", "__pycache__", ".gradle", ".next", ".nuxt", ".turbo",
+            ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+        ],
+    },
 }
 
 
@@ -34,6 +41,11 @@ LIMITS = {
     "dirs.create": (lambda v: all(p.startswith(("/", "~/")) for p in v), "要以 / 或 ~/ 開頭"),
     "notify.idle_minutes": (lambda v: v > 0 and math.isfinite(v * 60), "要大於 0"),
     "monitor.tmp.max_percent": (lambda v: 0 < v <= 100, "要大於 0，最多 100"),
+    "backup.include": (
+        lambda v: all(p.startswith("~/") and not {"", ".", ".."} & {*p[2:].removesuffix("/").split("/")} for p in v),
+        "要以 ~/ 開頭，不能是整個家目錄，也不能有 .、.. 或連續的 /",
+    ),
+    "backup.exclude": (lambda v: all(p and "/" not in p for p in v), "只能是名稱，不能有 /"),
 }
 
 
@@ -65,6 +77,13 @@ def merge(base: dict, override: dict, where: str = "") -> None:
             merge(base[key], value, f"{name}.")
         else:
             base[key] = value
+
+
+def check_limits(section: str, values: dict) -> None:
+    for key, value in values.items():
+        limit = LIMITS.get(f"{section}.{key}")
+        if limit and not limit[0](value):
+            sys.exit(f"{key} 的值不正確：{value!r}，{limit[1]}")
 
 
 def load_config() -> dict:

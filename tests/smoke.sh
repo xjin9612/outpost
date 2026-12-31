@@ -17,7 +17,7 @@ fresh() { bash -lic "$1" 2>&1 | grep -vE 'cannot set terminal process group|no j
 for cmd in gpg lsb_release less man ssh ping ip dig nc mtr rsync file curl wget zip unzip xz 7z gcc make \
     vim tmux btop tree ncdu jq sqlite3 rg fd bat eza fzf zoxide shellcheck dos2unix bwrap socat pdftotext opencc \
     chafa ffmpeg magick \
-    git git-lfs lazygit delta gh yq open xdg-open python3 uv uvx fnm node npm yarn cf java mvn psql age rclone starship notify tg-bot outpost-tmp; do
+    git git-lfs lazygit delta gh yq open xdg-open python3 uv uvx fnm node npm yarn cf java mvn psql age rclone starship notify tg-bot outpost outpost-tmp; do
     path=$(type -P "$cmd")
     case $path in
         '') bad "找不到 $cmd" ;;

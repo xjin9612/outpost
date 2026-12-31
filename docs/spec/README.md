@@ -17,6 +17,7 @@
 | [08-risks.md](08-risks.md) | 已知風險 |
 | [09-roadmap.md](09-roadmap.md) | 待確認事項 |
 | [10-brand.md](10-brand.md) | 命名與圖示 |
+| [11-update-backup.md](11-update-backup.md) | `outpost update`、`export`、`import`、`import-ssh` |
 | [wsl-ide-setup.md](../wsl-ide-setup.md) | 專案放在 WSL 時的 IDE 設定 |
 
 ## 收錄原則
@@ -28,8 +29,8 @@
 
 | 情況 | 做法 |
 |---|---|
-| 更新工具版本 | 取得新的原始碼後重跑 `install.sh`，資料不受影響 |
-| 換 Ubuntu 大版本 | 另裝一個新的發行版並存，搬移設定，確認後再移除舊的 |
+| 更新工具版本 | 執行 `outpost update`，資料不受影響 |
+| 換 Ubuntu 大版本 | 另裝一個新的發行版並存，用 `outpost export`、`outpost import` 搬設定，確認後再移除舊的 |
 
 ## 非目標
 

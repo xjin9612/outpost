@@ -1,6 +1,6 @@
 # 安裝腳本
 
-`scripts/install.sh` 是唯一的安裝腳本。在 WSL 的 Ubuntu 26.04 以一般帳號執行，需要時呼叫 `sudo`。套件清單與版本只維護在這支腳本與 `versions.env`。
+`scripts/install.sh` 是唯一的安裝腳本，`outpost update` 也呼叫它。在 WSL 的 Ubuntu 26.04 以一般帳號執行，需要時呼叫 `sudo`。套件清單與版本只維護在這支腳本與 `versions.env`。
 
 ## 安裝位置
 
@@ -9,8 +9,9 @@
 | apt 套件、`gh`（.deb） | 系統 |
 | `fnm`、`uv`、`yq`、`rclone`、`starship` 單一執行檔 | `/usr/local/bin` |
 | `bat`、`fd` 連結 | `/usr/local/bin` |
-| `open`、`cf` 啟動指令、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | `/usr/local/lib/outpost`，在 `/usr/local/bin` 建立連結 |
+| `open`、`cf` 啟動指令、`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | `/usr/local/lib/outpost`，在 `/usr/local/bin` 建立連結 |
 | systemd 使用者單元 | `/usr/local/lib/systemd/user` |
+| `outpost update` 取得的原始碼 | `~/.local/share/outpost` |
 | Node.js | `~/.local/share/fnm` |
 | SDKMAN、JDK、Maven | `~/.sdkman` |
 | `cf` 的 npm 套件 | `~/.local/share/cf` |
@@ -25,7 +26,7 @@
 | `/etc/gitconfig` | 只加入沒有設定過的項目 |
 | `/etc/wsl.conf` | `systemd` 一律設為 `true`；已有 `initTimeout` 時保留。它是軟連結而目標不存在時停止，不修改檔案 |
 | `~/.bashrc` | 只替換 `# >>> outpost >>>` 到 `# <<< outpost <<<` 之間的內容；兩個標記不成對時停止，不修改檔案 |
-| `/usr/local/bin` 的 `open`、`xdg-open`、`bat`、`fd`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | 不是 outpost 建立的就保留 |
+| `/usr/local/bin` 的 `open`、`xdg-open`、`bat`、`fd`、`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | 不是 outpost 建立的就保留 |
 | `cf` | PATH 已有其他 `cf`（例如 Cloud Foundry CLI）時，不建立 Cloudflare 的 `cf` 指令 |
 | `gh` | 比 `versions.env` 指定的版本新時保留 |
 | Node.js、Java、Maven 的預設版本 | 使用者改過就保留。outpost 設定的版本記在 `~/.local/state/outpost/defaults/`，用來分辨是誰設的 |
@@ -46,7 +47,7 @@
 | `sync` | age、rclone |
 | `fonts` | fonts-noto-cjk、emoji |
 | `shell` | starship、設定檔、家目錄、`.bashrc` |
-| `monitor` | `notify`、`tg-bot`、`/tmp` 監控 |
+| `monitor` | `outpost`、`notify`、`tg-bot`、`/tmp` 監控 |
 | `docker` | Docker Engine、Buildx、Compose、`outpost-docker`，見 [01-tools.md](01-tools.md#docker) |
 
 ## 參數
@@ -60,6 +61,7 @@
 
 - 安裝 apt 套件時，不移除任何已有的套件；需要移除才能安裝時停止。
 - 每個步驟可以重複執行：已安裝且版本正確時跳過。
+- 執行過的步驟在 `~/.local/state/outpost/steps/` 留下記號，包括略過的，用來分辨沒有選過與選了但不完整。
 - 上次的 apt 安裝被中斷時，先執行 `dpkg --configure -a` 再繼續。
 - 單一步驟失敗時停止，並列出失敗的步驟與重跑指令。重跑原本的範圍，才不會漏掉後面的步驟。
 

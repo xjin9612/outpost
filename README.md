@@ -18,7 +18,7 @@
 
    ```bash
    git clone https://github.com/xjin9612/outpost.git ~/.local/share/outpost
-   ~/.local/share/outpost/scripts/install.sh
+   ~/.local/share/outpost/lib/outpost update
    ```
 
 3. 在 PowerShell 執行 `wsl --terminate outpost`，再重開終端機。
@@ -42,6 +42,11 @@
 
 | 指令 | 作用 |
 |---|---|
+| `outpost update` | 更新到最新的正式版 |
+| `outpost update --only node,java` | 更新，並只執行指定步驟；`--skip` 是跳過指定步驟，`--dry-run` 是只列出會做的事 |
+| `outpost export` | 把個人設定匯出成加密檔；加上 `--with-ssh` 時包含 `~/.ssh` |
+| `outpost import <檔案>` | 從匯出檔還原 |
+| `outpost import-ssh` | 從 Windows 複製 SSH 金鑰，並設定正確的權限 |
 | `outpost-tmp status` | 查看 `/tmp` 用量 |
 | `outpost-tmp clean` | 列出 `/tmp` 裡超過 24 小時沒用的項目，確認後刪除；完整條件見 [/tmp 監控](docs/spec/05-config.md#tmp-監控) |
 | `outpost-docker status` | 查看 Docker 的 image、volume 與建置快取占用 |
@@ -51,6 +56,7 @@
 
 - Python 專案用 `uv venv`、`uv add`、`uv run`。uv 只用自己下載的 Python，不碰系統的 `python3`；已有 `/etc/uv/uv.toml` 時沿用原本的設定。
 - Docker 可以和 Docker Desktop 並存，但不要在 Docker Desktop 對 outpost 啟用 WSL integration。
+- 匯出範圍在 `~/.config/outpost/config.toml` 的 `[backup]` 設定，說明見 [更新與備份](docs/spec/11-update-backup.md)。
 - `/tmp` 過大時會自動通知。門檻、目錄與通知方式在 `~/.config/outpost/config.toml`，說明見 [設定檔](docs/spec/05-config.md)。
 - 安裝可以重複執行，已完成的項目會跳過。
 - 已有的設定與同名指令大多會保留，例外是啟用 systemd，以及固定版本的 `fnm`、`uv`、`uvx`、`yq`、`rclone`、`starship`。完整規則見 [遇到既有內容](docs/spec/02-install-script.md#遇到既有內容)。
@@ -62,7 +68,7 @@
 | 目錄 | 內容 |
 |---|---|
 | `scripts/` | `install.sh` 與各安裝步驟 |
-| `lib/` | 安裝到系統的指令：`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker`、`open`、`cf` |
+| `lib/` | 安裝到系統的指令：`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker`、`open`、`cf` |
 | `config/` | 安裝的設定檔 |
 | `tests/` | 安裝測試、單元測試、冒煙測試 |
 | `docs/` | 規格與 IDE 設定 |
@@ -77,7 +83,7 @@
 tests/run.sh
 ```
 
-單元測試不需要 Docker：`tests/test_tools.py`。檢查已安裝的環境用 `bash -lic tests/smoke.sh`。
+單元測試不需要 Docker：`tests/test_tools.py`。檢查已安裝的環境用 `outpost status`。
 
 ## 授權
 

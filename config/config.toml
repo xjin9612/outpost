@@ -15,3 +15,9 @@
 # /tmp 佔「/tmp 加上剩餘可用空間」的百分比，達到就通知。
 # 剩餘可用空間取 WSL 內與虛擬硬碟所在 Windows 磁碟兩者較小的值
 # max_percent = 50
+
+[backup]
+# outpost export 匯出的檔案與目錄，只能在家目錄內。~/.ssh 用 --with-ssh 加入，不必寫在這裡
+# include = ["~/.config/outpost", "~/.config/tg-bots", "~/.gitconfig", "~/scripts"]
+# 不匯出的檔案與目錄名稱，任何一層符合就排除，可用 * 與 ?。自己設定時會取代整份清單
+# exclude = ["node_modules", "target", ".venv", "venv", "__pycache__", ".gradle", ".next", ".nuxt", ".turbo", ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox"]

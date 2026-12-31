@@ -11,8 +11,12 @@
 | `notify.telegram_profile` | `outpost` | 使用的 Telegram 機器人名稱；想和其他程式共用機器人時改成它的名稱 |
 | `notify.idle_minutes` | `5` | 閒置幾分鐘視為離開，要大於 0 |
 | `monitor.tmp.max_percent` | `50` | `/tmp` 佔可用空間的百分比門檻，大於 0、最多 100 |
+| `backup.include` | outpost 與 Telegram 的設定、`~/.gitconfig`、`~/scripts` | `outpost export` 匯出的檔案與目錄，以 `~/` 開頭 |
+| `backup.exclude` | `node_modules`、`target` 等 | 不匯出的檔案或目錄名稱，可用 `*`、`?`；設定後取代整份預設清單 |
 
-完整的預設值見 [config.toml](../../config/config.toml)。
+完整的預設值見 [config.toml](../../config/config.toml)。備份的行為見 [11-update-backup.md](11-update-backup.md)。
+
+`backup.include` 不接受整個家目錄，也不接受 `.`、`..` 與連續的 `/`。
 
 設定檔不放祕密。Telegram 的 token 由 `tg-bot setup <名稱>` 寫入 `~/.config/tg-bots/<名稱>.env`，權限 600。
 
@@ -47,7 +51,7 @@ flowchart TD
 
 - `outpost-tmp.timer` 每 30 分鐘執行 `outpost-tmp check`，達到門檻就呼叫 `notify`，內容列出最大的 3 個檔案或目錄。
 - 持續超過門檻時，24 小時提醒一次；降到門檻以下後重新計算。
-- 停用監控：`systemctl --user mask --now outpost-tmp.timer`，之後重跑安裝也不會重新啟用。恢復：把 `mask` 換成 `unmask`，再執行 `scripts/install.sh --only monitor`。
+- 停用監控：`systemctl --user mask --now outpost-tmp.timer`，之後更新也不會重新啟用。恢復：把 `mask` 換成 `unmask`，再執行 `outpost update --only monitor`。
 - 不自動刪除。`outpost-tmp clean [小時]` 列出同時符合以下條件的項目，確認後才刪除：
   - 整個目錄的擁有者都是自己。裡面有其他帳號的檔案時不列出，例如容器以 root 寫入的檔案。
   - 整個目錄超過 24 小時（或指定時數）沒有讀寫。以 `relatime` 掛載時再加 24 小時，因為一天內重複讀取不會更新讀取時間（[mount(8)](https://man7.org/linux/man-pages/man8/mount.8.html)）。

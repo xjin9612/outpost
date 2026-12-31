@@ -16,6 +16,7 @@
 ## 後續步驟
 
 1. 設定 git 身分：`git config --global user.name`、`user.email`。
-2. 登入需要的服務：`gh auth login`、`cf auth login`。
-3. 設定 Telegram 通知（選用）：`tg-bot setup outpost`。
-4. 設定 IDE：見 [wsl-ide-setup.md](../wsl-ide-setup.md)。
+2. 沿用 Windows 的 SSH 金鑰（選用）：`outpost import-ssh`。
+3. 登入需要的服務：`gh auth login`、`cf auth login`。
+4. 設定 Telegram 通知（選用）：`tg-bot setup outpost`。
+5. 設定 IDE：見 [wsl-ide-setup.md](../wsl-ide-setup.md)。

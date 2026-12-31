@@ -4,6 +4,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 STEPS=(base cli git python node java db sync fonts shell monitor docker)
+FINISHED=$HOME/.local/state/outpost/steps
 
 usage() {
     cat <<EOF
@@ -72,6 +73,8 @@ for step in "${STEPS[@]}"; do
         echo "步驟 $step 失敗。修正後重新執行：$rerun" >&2
         exit 1
     fi
+    # outpost status 依這個記號分辨裝過的步驟
+    if (( ! DRY_RUN )) && [[ ! -e $FINISHED/$step ]]; then mkdir -p "$FINISHED" && : > "$FINISHED/$step"; fi
 done
 
 (( DRY_RUN )) || cat <<EOF

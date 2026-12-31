@@ -1,0 +1,865 @@
+#!/usr/bin/python3
+"""更新 outpost，匯出與匯入個人設定，從 Windows 複製 SSH 金鑰。
+
+  outpost update                         更新到最新的正式版，並重跑 install.sh
+  outpost update --check                 只比較版本，以 JSON 輸出
+  outpost status                         以 JSON 輸出版本與各步驟是否完整
+  outpost export [檔案] [--with-ssh]     把 config.toml 的 [backup] 列出的內容匯出成加密檔
+  outpost import <檔案>                  從加密檔還原，被取代的檔案另外保留
+  outpost import-ssh [目錄]              從 Windows 複製 SSH 金鑰與設定，預設是 ~/win/.ssh
+
+匯出檔以密碼加密，忘記密碼就無法還原。SSH 金鑰（~/.ssh）加上 --with-ssh 才會匯出。
+
+  update：--only <步驟>、--skip <步驟>、--dry-run 交給 install.sh；--to <版本> 在最新的正式版是這個版本時才更新
+  export：--include <路徑>、--exclude <名稱> 可重複，這一次取代 config.toml 的清單
+  import：--list 只以 JSON 列出會有的變更；--plan <id> 只在變更和 --list 列出的相同時才還原
+  import、import-ssh 加上 --yes 時不詢問
+"""
+import fcntl
+import filecmp
+import fnmatch
+import hashlib
+import itertools
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+from outpost_common import check_limits, load_config
+
+REPO = os.environ.get("OUTPOST_REPO", "https://github.com/xjin9612/outpost.git")
+RELEASE_RE = re.compile(r"refs/tags/(v(\d+)\.(\d+)\.(\d+))$")
+# 寫在封存檔的 pax 標頭，匯入時確認是 outpost 的匯出檔
+MARKER = {"OUTPOST.backup": "1"}
+IMPORT_MARKER = ".created-by-outpost-import"
+# import --plan 與 update --to 的結束碼：和確認時不同，沒有修改任何東西
+CHANGED = 3
+WINDOWS_PATH_RE = re.compile(rb"^[ \t]*(?!#)\S+[ \t=]+\"?([A-Za-z]:[\\/]|%\w+%)", re.MULTILINE)
+
+
+def git(*args: str) -> str:
+    r = subprocess.run(["git", *args], stdout=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        sys.exit("更新失敗，原因見上方 git 的訊息")
+    return r.stdout.strip()
+
+
+def latest_release(refs: str) -> str | None:
+    """從 git ls-remote 的輸出取最新的正式版；v1.0.0-rc1 這類預覽版不算。"""
+    found = [(tuple(map(int, m.groups()[1:])), m[1]) for m in map(RELEASE_RE.search, refs.splitlines()) if m]
+    return max(found)[1] if found else None
+
+
+def source_dir() -> Path:
+    return Path.home() / ".local" / "share" / "outpost"
+
+
+def tag_ref(tag: str) -> str:
+    """完整的名稱；只寫標籤名稱時，git 可能採用同名的分支。"""
+    return f"refs/tags/{tag}"
+
+
+def fetch_tag(repo: Path, tag: str, *options: str) -> None:
+    git("-C", str(repo), "fetch", "--quiet", *options, REPO, f"{tag_ref(tag)}:{tag_ref(tag)}")
+
+
+def checkout_tag(repo: Path, tag: str) -> None:
+    git("-C", str(repo), "checkout", "--quiet", "--detach", tag_ref(tag))
+
+
+def find_release(confirmed: str | None = None) -> str:
+    """最新的正式版。confirmed 是使用者確認過的版本，和最新的正式版不同時停止。"""
+    tag = latest_release(git("ls-remote", "--tags", "--refs", REPO))
+    if confirmed and tag != confirmed:
+        print(f"最新的正式版是 {tag}，不是確認過的 {confirmed}，沒有更新" if tag else f"已經沒有正式版，找不到確認過的 {confirmed}，沒有更新")
+        sys.exit(CHANGED)
+    if not tag:
+        sys.exit(f"{REPO} 還沒有正式版")
+    return tag
+
+
+def current_release(source: Path) -> str | None:
+    """目前的標籤。同一個 commit 有多個標籤時，以正式版優先。"""
+    r = subprocess.run(["git", "-C", str(source), "tag", "--points-at", "HEAD"], capture_output=True, text=True)
+    tags = r.stdout.split() if r.returncode == 0 else []
+    return max(tags, key=lambda tag: version_key(tag) or (), default=None)
+
+
+def version_key(tag: str) -> tuple[int, ...] | None:
+    """比較版本用；預覽版比同號的正式版舊。認不出的標籤是 None。"""
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(-.+)?", tag)
+    return (*map(int, m.groups()[:3]), m[4] is None) if m else None
+
+
+def parse_versions(text: str) -> dict[str, str]:
+    return dict(re.findall(r'^([A-Z]+_[A-Z]+)="?([^"\n]*)"?$', text, re.MULTILINE))
+
+
+# versions.env 的變數屬於哪個步驟，以底線前的名稱對照
+TOOL_STEPS = {
+    "FNM": "node", "NODE": "node", "COREPACK": "node", "CF": "node", "UV": "python", "YQ": "cli", "RCLONE": "sync",
+    "GH": "git", "STARSHIP": "shell", "JAVA": "java", "MAVEN": "java",
+}
+
+
+# 安裝到系統的檔案屬於哪個步驟，以路徑開頭對照
+FILE_STEPS = {
+    "lib/open": "cli", "lib/cf": "node", "lib/outpost-docker": "docker", "lib/": "monitor",
+    "config/systemd/": "monitor", "config/uv.toml": "python", "config/": "shell",
+}
+
+
+def file_step(path: str) -> str | None:
+    if path.startswith("scripts/steps/"):
+        return Path(path).stem
+    return next((step for prefix, step in FILE_STEPS.items() if path.startswith(prefix)), None)
+
+
+def changed_steps(old: str, new: str, files: list[str]) -> list[str]:
+    """兩份 versions.env 與改動的檔案會影響哪些步驟。"""
+    before, after = parse_versions(old), parse_versions(new)
+    changed = {k.split("_")[0] for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    # 新版可能有這一版不認得的工具
+    steps = {TOOL_STEPS[tool] for tool in changed if tool in TOOL_STEPS}
+    return sorted(steps | {step for f in files if (step := file_step(f))})
+
+
+def check_update() -> int:
+    source, tag = source_dir(), find_release()
+    current = current_release(source)
+    steps = []
+    if current != tag:
+        fetch_tag(source, tag)
+        old, new = (git("-C", str(source), "show", f"{ref}:versions.env") for ref in ("HEAD", tag_ref(tag)))
+        steps = changed_steps(old, new, git("-C", str(source), "diff", "--name-only", "HEAD", tag_ref(tag)).splitlines())
+    print(json.dumps({"current": current, "latest": tag, "steps": steps}))
+    return 0
+
+
+def parse_dry_run(output: str) -> dict[str, str]:
+    """install.sh --dry-run 沒有列出要做的事，表示步驟已完整。"""
+    steps, name = {}, None
+    for line in output.splitlines():
+        if line.startswith("== "):
+            name = line[3:]
+            steps[name] = "complete"
+        elif name and line.startswith("   [dry-run] "):
+            steps[name] = "missing"
+        elif name and line.startswith("   - "):
+            steps[name] = "skipped"
+    return steps
+
+
+def package_version(name: str) -> list[str]:
+    r = subprocess.run(["dpkg-query", "-W", "-f=${Version}", name], capture_output=True, text=True)
+    return [re.split(r"[-+~]", r.stdout.split(":")[-1])[0]] if r.returncode == 0 and r.stdout else []
+
+
+def command_version(*command: str) -> list[str]:
+    # starship、rclone 查版本時也會在家目錄建立目錄
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")} | {"HOME": home}
+        try:
+            r = subprocess.run(command, capture_output=True, text=True, env=env, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    return re.findall(r"\d+(?:\.\d+)+", r.stdout)[:1] if r.returncode == 0 else []
+
+
+def step_versions() -> dict[str, list[tuple[str, list[str]]]]:
+    """各步驟實際安裝的版本；查不到時清單是空的。"""
+    home = Path.home()
+
+    def folders(path: Path) -> list[str]:
+        names = [p.name.removeprefix("v") for p in path.glob("*") if p.is_dir() and not p.is_symlink()]
+        return sorted(names, key=lambda n: [int(x) for x in re.findall(r"\d+", n)], reverse=True)
+
+    def json_version(path: Path) -> list[str]:
+        try:
+            return [json.loads(path.read_text())["version"]]
+        except (OSError, ValueError, KeyError):
+            return []
+
+    maven = home / ".sdkman/candidates/maven/current"
+    return {
+        "git": [("git", package_version("git")), ("gh", package_version("gh"))],
+        "cli": [("yq", command_version("yq", "--version"))],
+        "python": [("uv", command_version("uv", "--version"))],
+        "node": [("Node.js", folders(home / ".local/share/fnm/node-versions")),
+                 ("cf", json_version(home / ".local/share/cf/lib/node_modules/cf/package.json"))],
+        "java": [("Java", [n.split(".")[0] for n in folders(home / ".sdkman/candidates/java")]),
+                 ("Maven", [maven.resolve().name] if maven.is_dir() else [])],
+        "db": [("PostgreSQL", package_version("postgresql-client"))],
+        "sync": [("age", package_version("age")), ("rclone", command_version("rclone", "version"))],
+        "shell": [("starship", command_version("starship", "--version"))],
+        "docker": [("Docker", command_version("docker", "--version"))],
+    }
+
+
+def status() -> int:
+    source = source_dir()
+    install = source / "scripts" / "install.sh"
+    r = subprocess.run([str(install), "--dry-run"], stdout=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        sys.exit("無法檢查安裝狀態，原因見上方訊息")
+    versions = step_versions()
+    # install.sh 執行過步驟時留下的記號。步驟完整不代表選過，工具可能由使用者或 Docker Desktop 提供
+    finished = Path.home() / ".local" / "state" / "outpost" / "steps"
+    steps = {
+        name: {"state": state, "selected": (finished / name).exists(), "versions": versions.get(name, [])}
+        for name, state in parse_dry_run(r.stdout).items()
+    }
+    print(json.dumps({"version": current_release(source), "steps": steps, "backup": load_config()["backup"]}, ensure_ascii=False))
+    return 0
+
+
+def choose_release(source: Path, confirmed: str | None) -> str:
+    current = current_release(source) if (source / ".git").is_dir() else None
+    # 上次已經取得確認過的版本，只是沒有裝完
+    if confirmed and current == confirmed:
+        return confirmed
+    tag = find_release(confirmed)
+    if current and (key := version_key(current)) and key > version_key(tag):
+        sys.exit(f"目前的 {current} 比最新的正式版 {tag} 新，沒有更新")
+    return tag
+
+
+def update(install_args: list[str], confirmed: str | None = None) -> None:
+    source = source_dir()
+    tag = choose_release(source, confirmed)
+    if "--dry-run" in install_args:
+        with tempfile.TemporaryDirectory(prefix="outpost-") as folder:
+            git("init", "--quiet", folder)
+            fetch_tag(Path(folder), tag, "--depth", "1")
+            checkout_tag(Path(folder), tag)
+            print(f"outpost {tag}", flush=True)
+            sys.exit(subprocess.run([f"{folder}/scripts/install.sh", *install_args]).returncode)
+    if not (source / ".git").is_dir():
+        # 取出檔案後才放到正式位置；只有一半的目錄，下次會被當成使用者改過檔案
+        source.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=source.parent, prefix=".outpost-") as folder:
+            repo = Path(folder) / "outpost"
+            git("clone", "--quiet", "--no-checkout", REPO, str(repo))
+            checkout_tag(repo, tag)
+            repo.rename(source)
+    elif git("-C", str(source), "status", "--porcelain"):
+        sys.exit(f"{source} 有自行修改的檔案，沒有更新")
+    # 續裝確認過的版本時，遠端的標籤可能已經移除。其他情況即使版本相同也要 fetch，git 會拒絕指向不同 commit 的同名標籤
+    if not confirmed or current_release(source) != confirmed:
+        fetch_tag(source, tag)
+        checkout_tag(source, tag)
+    print(f"outpost {tag}", flush=True)
+    install = str(source / "scripts" / "install.sh")
+    os.execv(install, [install, *install_args])
+
+
+def human(size: int) -> str:
+    return f"{size / 1024**2:.1f} MB" if size >= 1024**2 else f"{size / 1024:.0f} KB"
+
+
+def display(path: Path) -> str:
+    return f"~/{path.relative_to(Path.home())}" if path.is_relative_to(Path.home()) else str(path)
+
+
+def confirm(question: str, yes: bool = False) -> bool:
+    if yes:
+        return True
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def ssh_folder() -> Path:
+    return (Path.home() / ".ssh").resolve()
+
+
+def in_ssh_folder(path: Path) -> bool:
+    """path 要存在。逐一走過路徑與連結指向的位置，只要有一個在 ~/.ssh 裡就是。"""
+    folders = (Path.home().resolve() / ".ssh", ssh_folder())
+    place, pending = Path("/"), list(reversed(path.parts))
+    while pending:
+        part = pending.pop()
+        place = place.parent if part == ".." else place / part
+        if any(place.is_relative_to(folder) for folder in folders):
+            return True
+        if place.is_symlink():
+            pending.extend(reversed(Path(os.readlink(place)).parts))
+            place = place.parent
+    return False
+
+
+def backup_roots(include: list[str], with_ssh: bool) -> list[Path]:
+    """存在的備份項目。沒有 with_ssh 時，略過和 ~/.ssh 有關的項目。"""
+    roots = []
+    for path in sorted({Path.home() / item[2:].rstrip("/") for item in [*include, *(["~/.ssh"] if with_ssh else [])]}):
+        if not path.exists():
+            print(f"  略過 {display(path)}：不存在")
+        elif not with_ssh and in_ssh_folder(path):
+            print(f"  略過 {display(path)}：在 ~/.ssh 裡，需要時加上 --with-ssh")
+        else:
+            roots.append(path)
+    return roots
+
+
+def reject_paths_behind_links(roots: list[Path], exclude: list[str]) -> None:
+    """目錄裡的連結照原樣匯出，連結底下的項目就沒有位置可放，匯出檔會無法還原。"""
+    for path in roots:
+        # 連結本身是備份項目時，匯出的是實際內容
+        for link in (p for p in path.parents if p.is_symlink() and p not in roots):
+            root = next((p for p in link.parents if p in roots), None)
+            if root is None or any(fnmatch.fnmatchcase(n, pattern) for n in link.relative_to(root).parts for pattern in exclude):
+                continue
+            actual = path.parent.resolve() / path.name
+            advice = f"請改列實際的位置 {display(actual)}" if actual.is_relative_to(Path.home()) else "請拿掉其中一項"
+            sys.exit(f"{display(link)} 是連結，不能同時匯出 {display(root)} 和 {display(path)}。{advice}")
+
+
+def add_tree(archive: tarfile.TarFile, root: Path, roots: list[Path], exclude: list[str], skipped: list[Path], ignore: set[Path]) -> int:
+    """加入整個目錄，回傳檔案大小總和。root 本身是 symlink 時存實際內容，裡面的 symlink 照原樣存。
+
+    走到另一個備份項目時跳過，由它自己加入，才不受 exclude 影響。
+    """
+    total = 0
+    pending = [(root.resolve(), root)]
+    while pending:
+        actual, shown = pending.pop()
+        if shown != root and shown in roots:
+            continue
+        if shown != root and any(fnmatch.fnmatchcase(shown.name, pattern) for pattern in exclude):
+            skipped.append(shown)
+            continue
+        if actual in ignore:
+            skipped.append(shown)
+            continue
+        mode = os.lstat(actual).st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            continue
+        archive.add(actual, arcname=str(shown.relative_to(Path.home())), recursive=False)
+        if stat.S_ISDIR(mode):
+            pending.extend((Path(e.path), shown / e.name) for e in os.scandir(actual))
+        elif stat.S_ISREG(mode):
+            total += os.lstat(actual).st_size
+    return total
+
+
+def default_output() -> Path:
+    downloads = Path.home() / "Downloads"
+    folder = downloads if downloads.is_dir() else Path.home()
+    return folder / f"outpost-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz.age"
+
+
+def file_state(path: Path) -> tuple[int, ...] | None:
+    """用來分辨檔案有沒有改過或換掉；不存在時是 None。"""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def create_from(source: Path, output: Path) -> None:
+    """以 source 的內容建立 output。已有同名檔案，或建立後被換掉時丟出 FileExistsError。"""
+    try:
+        os.link(source, output, follow_symlinks=False)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # exFAT 等檔案系統沒有硬連結，改成複製
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    created = os.fstat(fd)
+    try:
+        with os.fdopen(fd, "wb") as target, source.open("rb") as content:
+            shutil.copyfileobj(content, target)
+            target.flush()
+            os.fsync(target.fileno())
+    except BaseException:
+        if os.path.lexists(output) and os.path.samestat(created, output.lstat()):
+            output.unlink()
+        raise
+    # 複製時檔案被換掉，寫入仍會成功；比對內容，因為不是每種檔案系統的 inode 都可靠
+    if not filecmp.cmp(source, output, shallow=False):
+        raise FileExistsError
+
+
+def swap_in(temporary: Path, output: Path, before: tuple[int, ...]) -> None:
+    """換掉 output。先把它移到旁邊再核對，移走的不是 before 那個檔案時放回去。"""
+    fd, name = tempfile.mkstemp(dir=output.parent, prefix=f".{output.name}.", suffix=".old")
+    os.close(fd)
+    aside = Path(name)
+    try:
+        output.replace(aside)
+    except OSError:
+        aside.unlink()
+        raise
+    try:
+        if file_state(aside) != before:
+            raise FileExistsError
+        create_from(temporary, output)
+    except BaseException:
+        try:
+            create_from(aside, output)
+        except OSError:
+            print(f"原本的檔案保留在 {aside}")
+        else:
+            aside.unlink()
+        raise
+    aside.unlink()
+
+
+def publish(temporary: Path, output: Path, before: tuple[int, ...] | None) -> None:
+    """把寫好的檔案放到正式檔名。output 的狀態和 before 不同時停止，不取代別人的檔案。"""
+    try:
+        if before is None:
+            create_from(temporary, output)
+        else:
+            swap_in(temporary, output, before)
+    except (FileExistsError, FileNotFoundError):
+        sys.exit(f"匯出期間 {output} 有變動，沒有取代它，也沒有匯出。請換一個檔名再試一次")
+    except OSError as e:
+        sys.exit(f"無法存成 {output}，沒有匯出：{e}")
+
+
+def require_age() -> None:
+    if not shutil.which("age"):
+        sys.exit("找不到 age，請先執行 install.sh --only sync")
+
+
+def export(output: Path, with_ssh: bool, override: dict[str, list[str]]) -> int:
+    require_age()
+    config = {**load_config()["backup"], **override}
+    check_limits("backup", config)
+    if not output.parent.is_dir():
+        sys.exit(f"目錄不存在：{output.parent}")
+    if output.is_dir():
+        sys.exit(f"{output} 是目錄，請指定檔名")
+    print("匯出：")
+    roots = backup_roots(config["include"], with_ssh)
+    if not roots:
+        sys.exit("沒有可以匯出的內容")
+    reject_paths_behind_links(roots, config["exclude"])
+    # output 可能是連結，被取代的是連結本身
+    place = output.parent.resolve() / output.name
+    if any(place in (root.parent.resolve() / root.name, root.resolve()) for root in roots):
+        sys.exit(f"{output} 是要匯出的項目，請換一個檔名")
+    for root in roots:
+        print(f"  {display(root)}")
+    if not with_ssh:
+        print("  不含 ~/.ssh；需要時加上 --with-ssh")
+    print("裡面可能有 token 等祕密。接著設定密碼，忘記密碼就無法還原。", flush=True)
+    before = file_state(output)
+    if before and not confirm(f"{output} 已存在，要取代嗎？"):
+        print("已取消，沒有匯出")
+        return 1
+
+    # 完整寫好才換成正式檔名，中途失敗時舊的匯出檔不受影響
+    fd, name = tempfile.mkstemp(dir=output.parent, prefix=f".{output.name}.")
+    temporary = Path(name)
+    ignore = {temporary.resolve(), place} | (set() if with_ssh else {ssh_folder()})
+    skipped: list[Path] = []
+    try:
+        with os.fdopen(fd, "wb") as target:
+            age = subprocess.Popen(["age", "--passphrase"], stdin=subprocess.PIPE, stdout=target)
+            try:
+                with tarfile.open(fileobj=age.stdin, mode="w|gz", format=tarfile.PAX_FORMAT, pax_headers=MARKER) as archive:
+                    size = sum(add_tree(archive, root, roots, config["exclude"], skipped, ignore) for root in roots)
+                age.stdin.close()
+            except BrokenPipeError:
+                size = 0  # age 提早結束，由下面的結束碼處理
+            except OSError as e:
+                age.kill()
+                age.communicate()
+                sys.exit(f"讀取失敗，沒有匯出：{e}")
+            if age.wait() != 0:
+                sys.exit("加密失敗，沒有匯出")
+            target.flush()
+            os.fsync(target.fileno())
+        publish(temporary, output, before)
+    finally:
+        temporary.unlink(missing_ok=True)
+    for path in sorted(p for p in skipped if p.exists()):
+        print(f"  已排除 {display(path)}")
+    print(f"完成：{output}（原始大小 {human(size)}，匯出檔 {human(output.stat().st_size)}）")
+    return 0
+
+
+def staged_member(member: tarfile.TarInfo, folder: str) -> tarfile.TarInfo | None:
+    """拒絕會寫到 folder 外的項目。tar_filter 不檢查硬連結的目標，另外檢查。"""
+    if member.islnk() and not Path(folder, member.linkname).resolve().is_relative_to(Path(folder).resolve()):
+        raise tarfile.LinkOutsideDestinationError(member, member.linkname)
+    return tarfile.tar_filter(member, folder)
+
+
+def decrypt(source: Path, staging: Path) -> None:
+    """解密並解開到 staging。age 驗證到檔案結尾才算成功，之後才能使用內容。"""
+    age = subprocess.Popen(["age", "--decrypt", str(source)], stdout=subprocess.PIPE)
+    error = None
+    try:
+        with tarfile.open(fileobj=age.stdout, mode="r|gz") as archive:
+            if archive.pax_headers.get("OUTPOST.backup") != MARKER["OUTPOST.backup"]:
+                error = "不是 outpost 的匯出檔"
+            else:
+                archive.extractall(staging, filter=staged_member)
+        age.stdout.read()
+    except (tarfile.TarError, OSError, EOFError) as e:
+        error = str(e)
+    age.stdout.close()
+    if age.wait() != 0:
+        sys.exit("解密失敗，沒有修改任何檔案")
+    if error:
+        sys.exit(f"無法讀取匯出檔，沒有修改任何檔案：{error}")
+
+
+def same(a: Path, b: Path) -> bool:
+    """內容與可否執行都相同。其他權限依各電腦的設定，不算差異。"""
+    if a.is_symlink() or b.is_symlink():
+        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+    if not (a.is_file() and b.is_file()) or (a.stat().st_mode ^ b.stat().st_mode) & stat.S_IXUSR:
+        return False
+    return a.read_bytes() == b.read_bytes()
+
+
+def is_real_dir(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def blocked(target: Path) -> str | None:
+    """不能放入檔案的原因；可以放入時回傳 None。"""
+    if is_real_dir(target):
+        return "現有的項目是目錄"
+    for parent in target.parents:
+        if os.path.lexists(parent) and not parent.is_dir():
+            return f"{display(parent)} 不是目錄，或是失效的連結"
+    actual = target.parent.resolve()
+    return None if actual.is_relative_to(Path.home().resolve()) else f"會寫到家目錄外的 {actual}"
+
+
+def make_writable(folder: Path) -> dict[Path, int]:
+    """把裡面的目錄改成可寫，才能移走或刪除內容。回傳各目錄原本的權限。"""
+    modes = {}
+    for parent, names, _ in os.walk(folder):
+        for path in (Path(parent, n) for n in names):
+            if not path.is_symlink():
+                modes[path] = stat.S_IMODE(path.stat().st_mode)
+                path.chmod(modes[path] | 0o700)
+    return modes
+
+
+def discard(folder: Path) -> None:
+    make_writable(folder)
+    shutil.rmtree(folder)
+
+
+def put(source: Path, target: Path, kept: Path) -> None:
+    """放入一個檔案，原本的複製到 kept。原檔到最後一步才換掉，中途失敗時不受影響。"""
+    # 和目的地在同一個檔案系統，最後才能一次換上
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".outpost-") as folder:
+        temporary = Path(folder) / "new"
+        shutil.move(source, temporary)
+        if os.path.lexists(target):
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, kept, follow_symlinks=False)
+        os.replace(temporary, target)
+
+
+def import_backup(source: Path, yes: bool = False, preview: bool = False, plan: str | None = None) -> int:
+    require_age()
+    if not source.is_file():
+        sys.exit(f"找不到檔案：{source}")
+    # 解開的內容含有祕密。關閉終端機時也要執行 finally 刪除
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, lambda n, _: sys.exit(128 + n))
+    state = Path.home() / ".local" / "state" / "outpost"
+    state.mkdir(parents=True, exist_ok=True)
+    lock = os.open(state, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("另一個 outpost import 正在執行")
+    # 上次被強制結束時留下的，以標記檔確認是自己建立的
+    for marker in state.glob(f"import-*/{IMPORT_MARKER}"):
+        discard(marker.parent)
+    # mkdtemp 的權限是 700
+    work = Path(tempfile.mkdtemp(dir=state, prefix="import-"))
+    try:
+        (work / IMPORT_MARKER).touch()
+        staging = work / "content"
+        staging.mkdir()
+        decrypt(source, staging)
+        return restore(staging, state, yes or plan is not None, preview, plan)
+    finally:
+        discard(work)
+        os.close(lock)
+
+
+def new_kept_folder(state: Path) -> Path:
+    name = f"replaced-{time.strftime('%Y%m%d-%H%M%S')}"
+    for suffix in itertools.count(1):
+        path = state / (name if suffix == 1 else f"{name}-{suffix}")
+        try:
+            path.mkdir(mode=0o700)
+            return path
+        except FileExistsError:
+            continue
+
+
+def fingerprint(path: Path) -> list[str | bool]:
+    """類型、可否執行與內容；不存在時是空的。"""
+    if path.is_symlink():
+        return ["link", os.readlink(path)]
+    if not path.exists():
+        return []
+    if not path.is_file():
+        return ["other"]
+    return ["file", bool(path.stat().st_mode & stat.S_IXUSR), hashlib.sha256(path.read_bytes()).hexdigest()]
+
+
+def change_id(staging: Path, changes: dict[str, list[str]], files: list[Path]) -> str:
+    """代表這次變更：項目清單，以及匯出檔與現有檔案的狀態。"""
+    states = [[fingerprint(staging / path), fingerprint(Path.home() / path)] for path in sorted(files)]
+    return hashlib.sha256(json.dumps([changes, states]).encode()).hexdigest()
+
+
+def restore(staging: Path, state: Path, yes: bool, preview: bool, plan: str | None) -> int:
+    """把解開的內容放到家目錄，被取代的檔案留在 state 的 replaced-* 目錄。"""
+    home = Path.home()
+    modes = make_writable(staging)
+    new, replaced, empty, conflicts = [], [], [], {}
+    for folder, names, files in os.walk(staging):
+        for name in [*files, *(n for n in names if (Path(folder) / n).is_symlink())]:
+            relative = Path(folder, name).relative_to(staging)
+            target = home / relative
+            if reason := blocked(target):
+                conflicts[relative] = reason
+            elif not os.path.lexists(target):
+                new.append(relative)
+            elif not same(staging / relative, target):
+                replaced.append(relative)
+    for relative in (p.relative_to(staging) for p in modes if not any(p.iterdir())):
+        target = home / relative
+        if target.is_dir():
+            continue
+        if reason := "現有的項目不是目錄" if os.path.lexists(target) else blocked(target):
+            conflicts[relative] = reason
+        else:
+            empty.append(relative)
+    changes = {"new": sorted([*map(str, new), *(f"{p}/" for p in empty)]), "replace": sorted(map(str, replaced)), "skip": sorted(map(str, conflicts))}
+    current = change_id(staging, changes, [*new, *replaced])
+    if preview:
+        print(json.dumps({"id": current, **changes}))
+        return 0
+    if plan is not None and plan != current:
+        print("變更和預覽時不同，沒有修改任何檔案")
+        return CHANGED
+    for path, reason in sorted(conflicts.items()):
+        print(f"  略過 ~/{path}：{reason}")
+    if not new and not replaced and not empty:
+        print("沒有需要還原的內容，現有的檔案都相同" if not conflicts else "沒有可以還原的內容")
+        if plan is not None:
+            print(json.dumps({"new": 0, "replace": 0, "skip": len(conflicts), "kept": None}))
+        return 1 if conflicts else 0
+    for path in sorted(replaced):
+        print(f"  取代 ~/{path}")
+    print(f"新增 {len(new)} 個檔案，取代 {len(replaced)} 個檔案" + (f"，建立 {len(empty)} 個空目錄" if empty else ""))
+    if not confirm("開始還原？", yes):
+        print("已取消，沒有修改任何檔案")
+        return 1
+
+    kept = new_kept_folder(state)
+    done = added = 0
+    try:
+        created = {}
+        unseen = set(new)
+        for path in sorted(modes):
+            target = home / path.relative_to(staging)
+            if not blocked(target / "x") and not os.path.lexists(target):
+                target.mkdir(parents=True)
+                target.chmod(modes[path] | 0o700)
+                created[target] = modes[path]
+        for path in [*new, *replaced]:
+            # 等待回答時，檔案可能有變動
+            appeared = plan is not None and path in unseen and os.path.lexists(home / path)
+            if appeared or blocked(home / path):
+                conflicts[path] = "等待確認時有變動"
+                print(f"  略過 ~/{path}：等待確認時有變動")
+            else:
+                put(staging / path, home / path, kept / path)
+                added += path in unseen
+            done += 1
+        # 唯讀目錄要等檔案都放好
+        for target in reversed(created):
+            target.chmod(created[target])
+    except BaseException:
+        print(f"還原中斷，已處理 {done} 個，共 {len(new) + len(replaced)} 個檔案。重新執行會從中斷的地方繼續", file=sys.stderr)
+        raise
+    finally:
+        keeps = any(kept.iterdir())
+        if keeps:
+            print(f"被取代的檔案在 {display(kept)}")
+        else:
+            kept.rmdir()
+    print("還原完成")
+    if plan is not None:
+        replaced_count = done - added - sum(p in conflicts for p in [*new, *replaced])
+        result = {"new": added + len(empty), "replace": replaced_count, "skip": len(conflicts), "kept": display(kept) if keeps else None}
+        print(json.dumps(result))
+    return 1 if conflicts else 0
+
+
+def import_ssh(source: Path, yes: bool = False) -> int:
+    if not source.is_dir():
+        sys.exit(f"找不到 {source}，請指定 Windows 的 .ssh 目錄，例如 /mnt/c/Users/<帳號>/.ssh")
+    target = Path.home() / ".ssh"
+    new: dict[Path, bytes] = {}
+    windows_paths = False
+    skipped = 0
+    for path in sorted(p for p in source.rglob("*") if p.is_file() and not p.is_symlink()):
+        relative = path.relative_to(source)
+        # authorized_keys 決定誰能登入這台機器，不從 Windows 帶過來
+        if path.name == "authorized_keys":
+            print(f"  略過 {relative}：不複製登入授權")
+            continue
+        # 私鑰含有 CRLF 時 ssh 無法讀取
+        content = path.read_bytes().replace(b"\r\n", b"\n")
+        existing = target / relative
+        if reason := blocked(existing):
+            print(f"  略過 {relative}：{reason}")
+            skipped += 1
+            continue
+        if os.path.lexists(existing):
+            if not existing.is_file() or existing.read_bytes() != content:
+                print(f"  保留 {display(existing)}：已存在，內容不同")
+            continue
+        new[relative] = content
+        windows_paths |= path.name == "config" and bool(WINDOWS_PATH_RE.search(content))
+    if not new:
+        print("沒有需要複製的檔案" if not skipped else "沒有可以複製的檔案")
+        return 1 if skipped else 0
+    for relative in new:
+        print(f"  複製 {relative}")
+    if not confirm(f"複製到 {display(target)}？", yes):
+        print("已取消，沒有複製")
+        return 1
+    copied = 0
+    for relative, content in new.items():
+        path = target / relative
+        # 等待回答時，目錄可能換成連結
+        if reason := blocked(path):
+            print(f"  略過 {relative}：{reason}")
+            skipped += 1
+            continue
+        # parents=True 建立的上層目錄不套用 mode
+        target.mkdir(mode=0o700, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # mkstemp 的權限是 600，私鑰不會有短暫可被他人讀取的時候
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=".outpost-")
+        temporary = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(content)
+            temporary.chmod(0o644 if path.suffix == ".pub" else 0o600)
+            # link 不會蓋掉既有的檔案
+            os.link(temporary, path)
+            copied += 1
+        except FileExistsError:
+            print(f"  保留 {display(path)}：等待確認時才出現")
+        finally:
+            temporary.unlink()
+    print(f"已複製 {copied} 個檔案")
+    if windows_paths:
+        print("注意：config 裡有 Windows 路徑，請改成 ~/.ssh/<檔名>")
+    return 1 if skipped else 0
+
+
+class UsageError(Exception):
+    pass
+
+
+def parse(args: list[str], flags: set[str], lists: set[str] = frozenset()) -> tuple[list[str], set[str], dict[str, list[str]]]:
+    """分成一般參數、開關與可重複的選項；不認得的選項丟出 UsageError。"""
+    plain, used, values = [], set(), {}
+    rest = iter(args)
+    for arg in rest:
+        if arg in flags:
+            used.add(arg)
+        elif arg in lists:
+            value = next(rest, None)
+            if value is None:
+                raise UsageError(arg)
+            values.setdefault(arg.removeprefix("--"), []).append(value)
+        elif arg.startswith("-"):
+            raise UsageError(arg)
+        else:
+            plain.append(arg)
+    # 空字串表示清單是空的
+    return plain, used, {k: [v for v in items if v] for k, items in values.items()}
+
+
+def parse_update(args: list[str]) -> tuple[list[str], str | None]:
+    """分成交給 install.sh 的參數與 --to 的版本。須在取得新版之前呼叫。"""
+    install_args, versions = [], []
+    rest = iter(args)
+    for arg in rest:
+        if arg == "--dry-run":
+            install_args.append(arg)
+            continue
+        value = next(rest, "") if arg in ("--to", "--only", "--skip") else ""
+        if not value or value.startswith("-"):
+            raise UsageError(arg)
+        if arg == "--to":
+            versions.append(value)
+        else:
+            install_args += [arg, value]
+    if len(versions) > 1 or not all(RELEASE_RE.fullmatch(f"refs/tags/{v}") for v in versions):
+        raise UsageError("--to")
+    return install_args, next(iter(versions), None)
+
+
+def main() -> int:
+    try:
+        match sys.argv[1:]:
+            case [*_, "-h" | "--help"]:
+                print(__doc__.strip())
+                return 0
+            case ["update", "--check"]:
+                return check_update()
+            case ["update", *rest]:
+                update(*parse_update(rest))
+            case ["status"]:
+                return status()
+            case ["export", *rest]:
+                files, flags, override = parse(rest, {"--with-ssh"}, {"--include", "--exclude"})
+                if len(files) <= 1:
+                    output = Path(files[0]).expanduser().absolute() if files else default_output()
+                    return export(output, "--with-ssh" in flags, override)
+            case ["import", *rest]:
+                files, flags, values = parse(rest, {"--yes", "--list"}, {"--plan"})
+                if len(files) == 1:
+                    plan = next(iter(values.get("plan", [])), None)
+                    return import_backup(Path(files[0]).expanduser(), "--yes" in flags, "--list" in flags, plan)
+            case ["import-ssh", *rest]:
+                files, flags, _ = parse(rest, {"--yes"})
+                if len(files) <= 1:
+                    return import_ssh(Path(files[0]).expanduser() if files else Path.home() / "win" / ".ssh", "--yes" in flags)
+    except UsageError as e:
+        print(f"不認得或不完整的選項：{e}\n", file=sys.stderr)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit("\n已取消")
+    except OSError as e:
+        sys.exit(f"錯誤：{e}")

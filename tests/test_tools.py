@@ -1,14 +1,18 @@
 #!/usr/bin/python3
-"""notify、outpost-tmp、outpost-docker、設定檔與 common.sh 的單元測試，不會真的發通知。"""
+"""outpost、notify、outpost-tmp、outpost-docker、設定檔與 common.sh 的單元測試，不會真的發通知。"""
 import base64
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -32,6 +36,7 @@ def load(name: str):
 import outpost_common  # noqa: E402
 
 notify = load("notify")
+outpost = load("outpost")
 tmp = load("outpost-tmp")
 tg_bot = load("tg-bot")
 docker = load("outpost-docker")
@@ -86,7 +91,10 @@ class ConfigTest(Home):
         for text in ("[notify]\nidle = 1", '[notify]\nidle_minutes = "5"', "[notify]\nidle_minutes = true",
                      "[notify]\nidle_minutes = inf", "[monitor.tmp]\nmax_percent = 0", "[monitor.tmp]\nmax_percent = 101",
                      "[monitor.tmp]\nmax_percent = inf", "[monitor.tmp]\nmax_percent = nan", "notify = 1",
-                     '[dirs]\ncreate = [""]', '[dirs]\ncreate = ["work"]', "[dirs]\ncreate = [1]", "[broken"):
+                     '[dirs]\ncreate = [""]', '[dirs]\ncreate = ["work"]',
+                     '[backup]\ninclude = ["~/"]', '[backup]\ninclude = ["/etc"]', '[backup]\ninclude = ["~/a/../../b"]',
+                     '[backup]\ninclude = ["~/."]', '[backup]\ninclude = ["~/./"]', '[backup]\ninclude = ["~//etc"]',
+                     '[backup]\nexclude = ["a/b"]', '[backup]\nexclude = [""]', "[dirs]\ncreate = [1]", "[broken"):
             with self.subTest(text), self.assertRaises(SystemExit):
                 self.write_config(text)
                 outpost_common.load_config()
@@ -357,6 +365,924 @@ class TmpTest(Home):
         self.assertFalse((self.root / "link").is_symlink())
 
 
+class OutpostTest(Home):
+    def setUp(self):
+        super().setUp()
+        # 假的 age：不加密，照參數把 stdin 或檔案送到 stdout；檔案 fail 存在時失敗
+        fake = self.root / "bin"
+        fake.mkdir()
+        (fake / "age").write_text(
+            f'#!/bin/sh\n[ -e "{self.root}/fail" ] && exit 1\nif [ "$1" = --decrypt ]; then exec cat "$2"; else exec cat; fi\n'
+        )
+        (fake / "age").chmod(0o755)
+        p = mock.patch.dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}")
+        p.start()
+        self.addCleanup(p.stop)
+        self.file = self.root / "backup.age"
+
+    def put(self, name: str, text: str = "x", mode: int = 0o644) -> Path:
+        path = self.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(mode)
+        return path
+
+    def quiet(self, func, *args, answer="y"):
+        with mock.patch("builtins.print"), mock.patch("builtins.input", return_value=answer):
+            return func(*args)
+
+    def export(self, with_ssh=False, answer="y"):
+        return self.quiet(outpost.export, self.file, with_ssh, {}, answer=answer)
+
+    def names(self) -> set[str]:
+        with tarfile.open(self.file, "r:gz") as archive:
+            return {m.name for m in archive if not m.isdir()}
+
+    def new_home(self):
+        self.home = self.root / "new-home"
+        self.home.mkdir()
+        os.environ["HOME"] = str(self.home)
+
+    def test_latest_release_ignores_previews_and_sorts_by_number(self):
+        refs = "\n".join(f"abc\trefs/tags/{t}" for t in ("v1.9.0", "v1.10.0", "v2.0.0-rc1", "nightly", "v1.2"))
+        self.assertEqual(outpost.latest_release(refs), "v1.10.0")
+        self.assertIsNone(outpost.latest_release("abc\trefs/tags/v1.0.0-rc1"))
+
+    def test_export_applies_include_and_exclude(self):
+        self.write_config('[backup]\ninclude = ["~/work", "~/work/a", "~/missing"]\nexclude = ["node_modules", "*.log"]\n')
+        for name in ("work/a/1", "work/b.log", "work/a/node_modules/x/2", "other/3", ".ssh/id"):
+            self.put(name)
+        self.assertEqual(self.export(), 0)
+        self.assertEqual(self.names(), {"work/a/1"})
+        self.assertEqual(self.export(with_ssh=True), 0)
+        self.assertEqual(self.names(), {"work/a/1", ".ssh/id"})
+
+    def test_default_exclude_skips_build_output(self):
+        for name in ("scripts/a.sh", "scripts/app/target/x.jar", "scripts/app/node_modules/x/i.js", "scripts/.venv/bin/python"):
+            self.put(name)
+        self.export()
+        self.assertEqual(self.names(), {"scripts/a.sh"})
+
+    def test_failed_export_keeps_previous_file(self):
+        self.put("scripts/a.sh")
+        self.file.write_text("previous")
+        (self.root / "fail").touch()
+        with self.assertRaises(SystemExit):
+            self.export()
+        (self.root / "fail").unlink()
+        locked = self.put("scripts/locked", mode=0)
+        with self.assertRaises(SystemExit):
+            self.export()
+        locked.unlink()
+        self.assertEqual(self.export(answer="n"), 1)
+        self.assertEqual(self.file.read_text(), "previous")
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith(".")], [])
+
+    def test_import_restores_modes_and_links(self):
+        self.put("scripts/run.sh", "run", 0o755)
+        self.put("scripts/secret", "s", 0o600)
+        (self.home / "scripts/link").symlink_to("/usr/bin/env")
+        (self.home / "scripts").chmod(0o700)
+        real = self.put("dotfiles/gitconfig", "[user]")
+        (self.home / ".gitconfig").symlink_to(real)
+        self.export()
+        self.new_home()
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+        modes = {n: (self.home / n).stat().st_mode & 0o777 for n in ("scripts", "scripts/run.sh", "scripts/secret")}
+        self.assertEqual(modes, {"scripts": 0o700, "scripts/run.sh": 0o755, "scripts/secret": 0o600})
+        self.assertEqual(os.readlink(self.home / "scripts/link"), "/usr/bin/env")
+        self.assertEqual((self.home / ".gitconfig").read_text(), "[user]")
+
+    def test_import_keeps_replaced_files(self):
+        self.put("scripts/a", "backup")
+        self.put("scripts/dir", "file in backup")
+        self.export()
+        self.new_home()
+        self.put("scripts/a", "mine")
+        self.put("scripts/dir/inner", "mine")
+        self.assertEqual(self.quiet(outpost.import_backup, self.file, answer="n"), 1)
+        self.assertEqual((self.home / "scripts/a").read_text(), "mine")
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 1)
+        self.assertEqual((self.home / "scripts/a").read_text(), "backup")
+        self.assertEqual((self.home / "scripts/dir/inner").read_text(), "mine")
+        state = self.home / ".local/state/outpost"
+        self.assertEqual([(p.stat().st_mode & 0o777, (p / "scripts/a").read_text()) for p in state.iterdir()], [(0o700, "mine")])
+
+    def files(self, root: Path) -> dict[str, str]:
+        return {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}
+
+    def test_import_preview_changes_nothing(self):
+        self.put("scripts/a", "backup")
+        self.put("scripts/b", "backup")
+        self.put("scripts/c")
+        self.export()
+        self.new_home()
+        self.put("scripts/a", "mine")
+        self.put("scripts/c/inner", "mine")
+        with mock.patch("builtins.print") as output:
+            self.assertEqual(outpost.import_backup(self.file, preview=True), 0)
+        changes = json.loads(output.call_args.args[0])
+        self.assertEqual({**changes, "id": ""}, {"id": "", "new": ["scripts/b"], "replace": ["scripts/a"], "skip": ["scripts/c"]})
+        self.assertEqual(self.files(self.home), {"scripts/a": "mine", "scripts/c/inner": "mine"})
+
+    def preview(self) -> dict:
+        with mock.patch("builtins.print") as output:
+            self.assertEqual(outpost.import_backup(self.file, preview=True), 0)
+        return json.loads(output.call_args.args[0])
+
+    def test_import_plan_stops_when_changes_differ_from_preview(self):
+        self.put("scripts/a", "backup")
+        self.put("scripts/b", "backup")
+        self.export()
+        self.new_home()
+        self.put("scripts/b", "mine")
+        plan = self.preview()["id"]
+        self.put("scripts/a", "appeared")
+        self.assertEqual(self.quiet(outpost.import_backup, self.file, False, False, plan), outpost.CHANGED)
+        self.assertEqual(self.files(self.home), {"scripts/a": "appeared", "scripts/b": "mine"})
+        (self.home / "scripts/a").unlink()
+        with mock.patch("builtins.print") as output:
+            self.assertEqual(outpost.import_backup(self.file, plan=plan), 0)
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual((result["new"], result["replace"], result["skip"]), (1, 1, 0))
+        self.assertEqual((self.home / result["kept"][2:] / "scripts/b").read_text(), "mine")
+
+    def test_import_plan_covers_backup_and_existing_files(self):
+        real, new = self.home, self.root / "new"
+        path, target = real / "scripts/a", new / "scripts/a"
+
+        def link(place: Path, text: str):
+            place.unlink()
+            place.symlink_to(text)
+
+        # 預覽之後的變動；只有內容、執行權限或類型不同，項目清單都一樣
+        for name, existing, change in (
+            ("匯出檔的內容", None, lambda: path.write_text("two")),
+            ("匯出檔加上執行權限", None, lambda: path.chmod(0o755)),
+            ("匯出檔變成連結", None, lambda: link(path, "one")),
+            ("現有檔案的內容", "before", lambda: target.write_text("after")),
+            ("現有檔案加上執行權限", "before", lambda: target.chmod(0o755)),
+            ("現有檔案變成連結", "before", lambda: link(target, "before")),
+        ):
+            with self.subTest(name):
+                for folder in (real, new):
+                    shutil.rmtree(folder, ignore_errors=True)
+                self.home = real
+                self.put("scripts/a", "one")
+                new.mkdir()
+                if existing:
+                    target.parent.mkdir()
+                    target.write_text(existing)
+                with mock.patch.dict(os.environ, HOME=str(real)):
+                    self.export()
+                with mock.patch.dict(os.environ, HOME=str(new)):
+                    plan = self.preview()["id"]
+                    self.assertEqual(self.preview()["id"], plan)
+                change()
+                with mock.patch.dict(os.environ, HOME=str(real)):
+                    self.export()
+                before = self.files(new)
+                with mock.patch.dict(os.environ, HOME=str(new)):
+                    self.assertEqual(self.quiet(outpost.import_backup, self.file, False, False, plan), outpost.CHANGED)
+                self.assertEqual(self.files(new), before)
+
+    def test_import_plan_reports_result_without_changes(self):
+        self.put("scripts/a")
+        self.export()
+
+        def result(code: int) -> dict:
+            plan = self.preview()["id"]
+            with mock.patch("builtins.print") as output:
+                self.assertEqual(outpost.import_backup(self.file, plan=plan), code)
+            return json.loads(output.call_args.args[0])
+
+        self.assertEqual(result(0), {"new": 0, "replace": 0, "skip": 0, "kept": None})
+        (self.home / "scripts/a").unlink()
+        (self.home / "scripts/a").mkdir()
+        self.assertEqual(result(1), {"new": 0, "replace": 0, "skip": 1, "kept": None})
+
+    def test_export_rejects_paths_behind_links(self):
+        self.put("data/a")
+        self.put("scripts/b")
+        for link in (self.home / "data", Path("../data")):
+            (self.home / "scripts/shared").unlink(missing_ok=True)
+            (self.home / "scripts/shared").symlink_to(link)
+            config = {"include": ["~/scripts", "~/scripts/shared/a"], "exclude": []}
+            with self.subTest(link), self.assertRaisesRegex(SystemExit, "~/data/a$"):
+                self.quiet(outpost.export, self.file, False, config)
+            self.assertFalse(self.file.exists())
+        # 連結沒有一起匯出，或匯出的是實際內容時，不受影響
+        for include, exclude in ((["~/scripts/shared/a"], []), (["~/scripts", "~/scripts/shared/a"], ["shared"]),
+                                 (["~/scripts", "~/scripts/shared", "~/scripts/shared/a"], []), (["~/scripts", "~/data/a"], [])):
+            with self.subTest(include), mock.patch.dict(os.environ):
+                old = self.home
+                self.assertEqual(self.quiet(outpost.export, self.file, False, {"include": include, "exclude": exclude}), 0)
+                self.new_home()
+                self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+                shutil.rmtree(self.home)
+                self.home = old
+
+    def test_export_keeps_file_changed_meanwhile(self):
+        self.put("scripts/a")
+        real, no_link = outpost.add_tree, mock.patch.object(outpost.os, "link", side_effect=PermissionError)
+
+        def swap():
+            (self.root / "other").write_text("mine")
+            (self.root / "other").replace(self.file)
+
+        def add_tree(*args):
+            swap()
+            return real(*args)
+
+        for title, existing, link in (("出現", False, None), ("出現，沒有硬連結", False, no_link), ("被換掉", True, None)):
+            with self.subTest(title), contextlib.ExitStack() as stack:
+                self.file.unlink(missing_ok=True)
+                if existing:
+                    self.file.write_text("old!")
+                if link:
+                    stack.enter_context(link)
+                with mock.patch.object(outpost, "add_tree", add_tree), self.assertRaisesRegex(SystemExit, "有變動"):
+                    self.export()
+                self.assertEqual(self.file.read_text(), "mine")
+                self.assertEqual([p.name for p in self.root.iterdir() if self.file.name in p.name], [self.file.name])
+
+    def test_export_never_loses_file_swapped_at_the_last_moment(self):
+        self.put("scripts/a")
+        no_link = mock.patch.object(outpost.os, "link", side_effect=PermissionError)
+        real_replace, real_open, real_link = Path.replace, os.open, os.link
+
+        def swap():
+            (self.root / "other").write_text("mine")
+            os.replace(self.root / "other", self.file)
+
+        def replace(path, target):
+            if path == self.file:
+                swap()
+            return real_replace(path, target)
+
+        def open_new(path, flags, *args, **options):
+            if path == self.file and flags & os.O_EXCL:
+                swap()
+            return real_open(path, flags, *args, **options)
+
+        def link_new(*args, **options):
+            if args[1] == self.file:
+                swap()
+            return real_link(*args, **options)
+
+        before, after = mock.patch.object(Path, "replace", replace), mock.patch.object(outpost.os, "link", link_new)
+        copy = mock.patch.object(outpost.os, "open", open_new)
+        for title, patches in (("移開舊檔之前", [before]), ("放入新檔之前", [after]),
+                               ("移開舊檔之前，沒有硬連結", [before, no_link]), ("放入新檔之前，沒有硬連結", [copy, no_link])):
+            with self.subTest(title):
+                with contextlib.ExitStack() as stack:
+                    for patch in patches:
+                        stack.enter_context(patch)
+                    self.file.write_text("old")
+                    with self.assertRaisesRegex(SystemExit, "有變動"):
+                        self.export()
+                self.assertEqual(self.file.read_text(), "mine")
+                # 被移開的舊檔放不回去時，保留在旁邊
+                for path in self.root.glob(f".{self.file.name}*"):
+                    self.assertEqual((path.suffix, path.read_text()), (".old", "old"))
+                    path.unlink()
+
+    def test_export_notices_swap_with_same_size_and_time(self):
+        self.put("scripts/a")
+        self.file.write_text("old!")
+        real, times = outpost.add_tree, self.file.stat()
+
+        def add_tree(*args):
+            other = self.root / "other"
+            other.write_text("mine")
+            os.utime(other, ns=(times.st_atime_ns, times.st_mtime_ns))
+            other.replace(self.file)
+            return real(*args)
+
+        with mock.patch.object(outpost, "add_tree", add_tree), self.assertRaisesRegex(SystemExit, "有變動"):
+            self.export()
+        self.assertEqual(self.file.read_text(), "mine")
+
+    def test_export_is_not_successful_when_swapped_during_copy(self):
+        self.put("scripts/a")
+        real = shutil.copyfileobj
+
+        def copy(source, target):
+            real(source, target)
+            (self.root / "other").write_text("mine")
+            os.replace(self.root / "other", self.file)
+
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.file.unlink(missing_ok=True)
+                if existing:
+                    self.file.write_text("old")
+                with mock.patch.object(outpost.os, "link", side_effect=PermissionError), \
+                        mock.patch.object(outpost.shutil, "copyfileobj", copy), self.assertRaisesRegex(SystemExit, "有變動"):
+                    self.export()
+                self.assertEqual(self.file.read_text(), "mine")
+                kept = [p.read_text() for p in self.root.glob(f".{self.file.name}*.old")]
+                self.assertEqual(kept, ["old"] if existing else [])
+
+    def test_failed_copy_leaves_no_partial_export(self):
+        self.put("scripts/a")
+        no_link = mock.patch.object(outpost.os, "link", side_effect=PermissionError)
+        real = shutil.copyfileobj
+        for existing in (False, True):
+            failures = iter([True, False])
+
+            def copy(source, target):
+                target.write(b"half")
+                if next(failures):
+                    raise OSError("disk full")
+                target.seek(0)
+                target.truncate()
+                real(source, target)
+
+            with self.subTest(existing=existing), no_link, mock.patch.object(outpost.shutil, "copyfileobj", copy):
+                if existing:
+                    self.file.write_text("old")
+                with self.assertRaisesRegex(SystemExit, "disk full"):
+                    self.export()
+            self.assertEqual(self.file.read_text() if self.file.exists() else None, "old" if existing else None)
+            self.assertEqual(list(self.root.glob(f".{self.file.name}*")), [])
+
+    def test_export_writes_new_and_agreed_files(self):
+        self.put("scripts/a")
+        for existing in (False, True):
+            for link in (None, mock.patch.object(outpost.os, "link", side_effect=PermissionError)):
+                with self.subTest(existing=existing, link=link), link or contextlib.nullcontext():
+                    self.file.unlink(missing_ok=True)
+                    if existing:
+                        self.file.write_text("old")
+                    self.assertEqual(self.export(), 0)
+                    self.assertEqual(self.names(), {"scripts/a"})
+                    self.assertEqual((self.file.stat().st_nlink, self.file.stat().st_mode & 0o777), (1, 0o600))
+
+    def test_status_selects_only_used_steps(self):
+        text = "== java\n   ✓ a\n== node\n   [dry-run] b\n== db\n   [dry-run] c\n== docker\n   - 略過：d\n"
+        finished = self.home / ".local/state/outpost/steps"
+        finished.mkdir(parents=True)
+        (finished / "db").touch()
+
+        def selected() -> set[str]:
+            done = subprocess.CompletedProcess([], 0, text)
+            with mock.patch.object(outpost, "step_versions", return_value={}), mock.patch.object(outpost, "current_release"), \
+                    mock.patch.object(outpost.subprocess, "run", return_value=done), mock.patch.object(outpost.json, "dumps") as dumps, \
+                    mock.patch("builtins.print"):
+                outpost.status()
+            return {name for name, step in dumps.call_args.args[0]["steps"].items() if step["selected"]}
+
+        self.assertEqual(selected(), {"db"})
+        for name in ("docker", "java"):
+            (finished / name).touch()
+        self.assertEqual(selected(), {"java", "db", "docker"})
+
+    def test_import_reports_file_in_place_of_empty_folder(self):
+        (self.home / "scripts").mkdir()
+        self.export()
+        self.new_home()
+        self.put("scripts", "mine")
+        self.assertEqual(self.preview()["skip"], ["scripts"])
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 1)
+        self.assertEqual((self.home / "scripts").read_text(), "mine")
+
+    def test_export_keeps_explicitly_listed_files(self):
+        for name in ("scripts/a.log", "scripts/b", "scripts/c.log", "scripts/node_modules/x/y", "scripts/node_modules/z"):
+            self.put(name)
+        lists = {"include": ["~/scripts", "~/scripts/a.log", "~/scripts/node_modules/x"], "exclude": ["*.log", "node_modules"]}
+        self.quiet(outpost.export, self.file, False, lists)
+        self.assertEqual(self.names(), {"scripts/a.log", "scripts/b", "scripts/node_modules/x/y"})
+        with tarfile.open(self.file, "r:gz") as archive:
+            names = archive.getnames()
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_import_ssh_never_writes_outside_home(self):
+        source = self.root / "win-ssh"
+        (source / "keys").mkdir(parents=True)
+        (source / "id").write_text("KEY")
+        (source / "keys/work").write_text("KEY")
+        outside = self.root / "outside"
+        outside.mkdir()
+        ssh = self.home / ".ssh"
+        ssh.symlink_to(outside)
+        self.assertEqual(self.quiet(outpost.import_ssh, source, True), 1)
+        self.assertEqual(list(outside.iterdir()), [])
+        ssh.unlink()
+
+        def answer(_):
+            ssh.mkdir()
+            (ssh / "keys").symlink_to(outside)
+            return "y"
+
+        with mock.patch("builtins.print"), mock.patch("builtins.input", side_effect=answer):
+            self.assertEqual(outpost.import_ssh(source), 1)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual((ssh / "id").read_text(), "KEY")
+
+    def test_import_ssh_creates_private_folders(self):
+        source = self.root / "win-ssh"
+        (source / "keys").mkdir(parents=True)
+        (source / "keys/work").write_text("KEY")
+        self.assertEqual(self.quiet(outpost.import_ssh, source, True), 0)
+        self.assertEqual({(self.home / n).stat().st_mode & 0o777 for n in (".ssh", ".ssh/keys")}, {0o700})
+
+    def test_versions_come_from_installed_tools(self):
+        fake = self.root / "bin"
+        (fake / "yq").write_text('#!/bin/sh\nmkdir "$HOME/junk"\necho "yq (https://x) version v9.8.7"\n')
+        (fake / "dpkg-query").write_text('#!/bin/sh\ncase "$3" in gh) printf 99.0.0 ;; git) printf "1:2.53.0-1ubuntu1" ;; *) exit 1 ;; esac\n')
+        for name in ("yq", "dpkg-query"):
+            (fake / name).chmod(0o755)
+        for version in ("v24.1.0", "v26.2.0"):
+            (self.home / ".local/share/fnm/node-versions" / version).mkdir(parents=True)
+        with mock.patch.dict(os.environ, PATH=str(fake) + ":/usr/bin:/bin"):
+            versions = outpost.step_versions()
+        self.assertEqual(versions["git"], [("git", ["2.53.0"]), ("gh", ["99.0.0"])])
+        self.assertEqual(versions["cli"], [("yq", ["9.8.7"])])
+        self.assertEqual(versions["node"], [("Node.js", ["26.2.0", "24.1.0"]), ("cf", [])])
+        self.assertFalse((self.home / "junk").exists())
+
+    def test_import_yes_does_not_ask(self):
+        self.put("scripts/a")
+        self.export()
+        self.new_home()
+        with mock.patch("builtins.print"), mock.patch("builtins.input", side_effect=AssertionError):
+            self.assertEqual(outpost.import_backup(self.file, yes=True), 0)
+        self.assertEqual(self.files(self.home), {"scripts/a": "x"})
+
+    def test_export_options_replace_configured_lists(self):
+        for name in ("scripts/a", "notes/b", "notes/skip/c"):
+            self.put(name)
+        self.assertEqual(self.quiet(outpost.export, self.file, False, {"include": ["~/notes"], "exclude": ["skip"]}), 0)
+        self.assertEqual(self.names(), {"notes/b"})
+        with self.assertRaises(SystemExit):
+            self.quiet(outpost.export, self.file, False, {"include": ["~/."]})
+
+    def test_import_handles_read_only_folders(self):
+        self.put("scripts/a", "backup")
+        (self.put("scripts/mod/x", "x").parent).chmod(0o555)
+        self.export()
+        (self.home / "scripts/mod").chmod(0o755)
+        self.new_home()
+        self.put("scripts/a", "mine")
+        self.assertEqual(self.quiet(outpost.import_backup, self.file, answer="n"), 1)
+        self.assertEqual(self.files(self.home), {"scripts/a": "mine"})
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+        self.assertEqual(self.files(self.home / "scripts"), {"a": "backup", "mod/x": "x"})
+        self.assertEqual((self.home / "scripts/mod").stat().st_mode & 0o777, 0o555)
+        (self.home / "scripts/mod").chmod(0o755)
+
+    def test_interrupted_import_keeps_files_and_can_continue(self):
+        names = ("a", "b", "c")
+        for name in names:
+            self.put(f"scripts/{name}", "backup")
+        self.export()
+        for name in ("move", "copy2", "replace"):
+            self.home = self.root / f"home-{name}"
+            self.home.mkdir()
+            os.environ["HOME"] = str(self.home)
+            for n in names:
+                self.put(f"scripts/{n}", "mine")
+            module = os if name == "replace" else shutil
+            original, calls = getattr(module, name), []
+
+            def interrupt(*args, original=original, calls=calls, **kwargs):
+                calls.append(args)
+                if len(calls) == 2:
+                    raise KeyboardInterrupt
+                return original(*args, **kwargs)
+
+            with self.subTest(name):
+                with mock.patch.object(module, name, interrupt), mock.patch("sys.stderr"), \
+                        self.assertRaises(KeyboardInterrupt):
+                    self.quiet(outpost.import_backup, self.file)
+                found = self.files(self.home / "scripts")
+                self.assertEqual((sorted(found), sorted(found.values())), (["a", "b", "c"], ["backup", "mine", "mine"]))
+                self.assertEqual(list((self.home / ".local/state/outpost").glob("import-*")), [])
+                self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+                self.assertEqual(set(self.files(self.home / "scripts").values()), {"backup"})
+
+    def test_import_leaves_unrelated_files_alone(self):
+        self.put("scripts/a", "backup")
+        self.export()
+        self.new_home()
+        kept = {"scripts/a": "mine", "scripts/.a.outpost-new": "mine", ".local/state/outpost/import-notes/data": "mine"}
+        for name, text in kept.items():
+            self.put(name, text)
+        self.quiet(outpost.import_backup, self.file, False, True)
+        self.quiet(outpost.import_backup, self.file, answer="n")
+        self.assertEqual(self.files(self.home), kept)
+        self.quiet(outpost.import_backup, self.file)
+        files = self.files(self.home)
+        self.assertEqual({k: files[k] for k in kept}, {**kept, "scripts/a": "backup"})
+
+    def test_import_never_writes_outside_home(self):
+        self.put("scripts/a", "backup")
+        self.export()
+        for case in ("before", "while asking"):
+            self.home = self.root / f"home {case}"
+            outside = self.root / f"outside {case}"
+            self.home.mkdir()
+            outside.mkdir()
+            os.environ["HOME"] = str(self.home)
+            link = self.home / "scripts"
+
+            def answer(_, link=link, outside=outside):
+                link.symlink_to(outside)
+                return "y"
+
+            if case == "before":
+                link.symlink_to(outside)
+            with self.subTest(case), mock.patch("builtins.print"), mock.patch("builtins.input", side_effect=answer):
+                self.assertEqual(outpost.import_backup(self.file, yes=case == "before"), 1)
+                self.assertEqual(list(outside.iterdir()), [])
+        inside = self.home / "real"
+        inside.mkdir()
+        (self.home / "scripts").unlink()
+        (self.home / "scripts").symlink_to(inside)
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+        self.assertEqual((inside / "a").read_text(), "backup")
+
+    def test_repeated_import_keeps_every_replaced_file(self):
+        self.put("scripts/a", "backup")
+        self.export()
+        self.new_home()
+        with mock.patch.object(outpost.time, "strftime", return_value="20300101-000000"):
+            for text in ("first", "second"):
+                self.put("scripts/a", text)
+                self.quiet(outpost.import_backup, self.file)
+        state = self.home / ".local/state/outpost"
+        self.assertEqual({(p / "scripts/a").read_text() for p in state.glob("replaced-*")}, {"first", "second"})
+
+    def test_import_creates_empty_folders_and_restores_execute_permission(self):
+        self.put("scripts/run.sh", "same", 0o755)
+        (self.home / "scripts/empty").mkdir()
+        self.export()
+        self.new_home()
+        self.put("scripts/run.sh", "same", 0o644)
+        with mock.patch("builtins.print") as output:
+            outpost.import_backup(self.file, preview=True)
+        changes = json.loads(output.call_args.args[0])
+        self.assertEqual((changes["new"], changes["replace"], changes["skip"]), (["scripts/empty/"], ["scripts/run.sh"], []))
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+        self.assertTrue((self.home / "scripts/empty").is_dir())
+        self.assertEqual((self.home / "scripts/run.sh").stat().st_mode & 0o777, 0o755)
+
+    def test_ssh_files_need_the_option(self):
+        self.put(".ssh/demo")
+        self.put("dotfiles/a")
+        (self.home / "keys").symlink_to(self.home / ".ssh")
+        include = {"include": ["~/.ssh/demo", "~/.ssh", "~/keys", "~/dotfiles"]}
+        self.quiet(outpost.export, self.file, False, include)
+        self.assertEqual(self.names(), {"dotfiles/a"})
+        self.quiet(outpost.export, self.file, True, include)
+        self.assertEqual(self.names(), {"dotfiles/a", ".ssh/demo", "keys/demo"})
+        # ~/.ssh 裡的連結指向外面，以及經由另一個連結走進 ~/.ssh
+        self.put("real/key")
+        (self.home / ".ssh/linked").symlink_to(self.home / "real/key")
+        self.quiet(outpost.export, self.file, False, {"include": ["~/.ssh/linked", "~/keys/linked", "~/dotfiles"]})
+        self.assertEqual(self.names(), {"dotfiles/a"})
+        # 途中經過 ~/.ssh 的多層連結，起點與終點都在外面
+        (self.home / "one").symlink_to(".ssh/linked")
+        (self.home / "two").symlink_to(self.home / "one")
+        (self.home / "folder").symlink_to("dotfiles")
+        self.quiet(outpost.export, self.file, False, {"include": ["~/one", "~/two", "~/folder"]})
+        self.assertEqual(self.names(), {"folder/a"})
+        # ~/.ssh 本身是連結，實際內容在另一個備份項目裡
+        shutil.rmtree(self.home / ".ssh")
+        (self.home / ".ssh").symlink_to(self.home / "dotfiles/ssh")
+        self.put("dotfiles/ssh/id")
+        self.quiet(outpost.export, self.file, False, {"include": ["~/dotfiles"]})
+        self.assertEqual(self.names(), {"dotfiles/a"})
+
+    def test_import_rechecks_after_confirmation(self):
+        self.put("scripts/a", "backup")
+        self.put("scripts/b", "backup")
+        self.export()
+        self.new_home()
+
+        def answer(_):
+            self.put("scripts/a", "mine")
+            self.put("scripts/b/inner", "mine")
+            return "y"
+
+        with mock.patch("builtins.print"), mock.patch("builtins.input", side_effect=answer):
+            self.assertEqual(outpost.import_backup(self.file), 1)
+        self.assertEqual(self.files(self.home / "scripts"), {"a": "backup", "b/inner": "mine"})
+        kept = next((self.home / ".local/state/outpost").glob("replaced-*"))
+        self.assertEqual(self.files(kept), {"scripts/a": "mine"})
+
+    def test_import_skips_folder_behind_broken_link(self):
+        self.put("scripts/a")
+        self.put(".gitconfig", "g")
+        self.export()
+        self.new_home()
+        (self.home / "scripts").symlink_to("/nonexistent/scripts")
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 1)
+        self.assertEqual(self.files(self.home), {".gitconfig": "g"})
+
+    def test_import_removes_decrypted_files_when_terminal_closes(self):
+        self.put("scripts/a")
+        self.export()
+        self.new_home()
+        state = self.home / ".local/state/outpost"
+        leftover = state / "import-old/content"
+        leftover.mkdir(parents=True)
+        leftover.chmod(0o500)
+        (state / "import-old" / outpost.IMPORT_MARKER).touch()
+        process = subprocess.Popen([str(LIB / "outpost"), "import", str(self.file)], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        self.addCleanup(process.kill)
+        while b"\xe6\x96\xb0\xe5\xa2\x9e" not in process.stdout.readline():
+            self.assertIsNone(process.poll())
+        self.assertFalse(leftover.exists())
+        self.assertEqual(len(list(state.iterdir())), 1)
+        with self.assertRaises(SystemExit):
+            self.quiet(outpost.import_backup, self.file)
+        process.send_signal(signal.SIGHUP)
+        process.communicate(timeout=10)
+        self.assertEqual(list(state.iterdir()), [])
+
+    def test_import_rejects_bad_files(self):
+        self.put("scripts/a", "x" * 100_000)
+        self.export()
+        data = self.file.read_bytes()
+        plain = self.root / "plain.tar.gz"
+        with tarfile.open(plain, "w:gz") as archive:
+            archive.add(self.home / "scripts/a", arcname="scripts/a")
+        self.new_home()
+        for content in (data[: len(data) // 2], b"junk", plain.read_bytes()):
+            with self.subTest(len(content)), self.assertRaises(SystemExit):
+                self.file.write_bytes(content)
+                self.quiet(outpost.import_backup, self.file)
+            self.assertEqual([str(p.relative_to(self.home)) for p in self.home.rglob("*") if p.is_file()], [])
+
+    def test_import_rejects_paths_outside_home(self):
+        with tarfile.open(self.file, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=outpost.MARKER) as archive:
+            info = tarfile.TarInfo("../escaped")
+            archive.addfile(info)
+        with self.assertRaises(SystemExit):
+            self.quiet(outpost.import_backup, self.file)
+        self.assertEqual(list(self.home.parent.rglob("escaped")), [])
+
+    def test_import_rejects_hard_links_outside_the_archive(self):
+        self.put(".bashrc", "mine")
+        state = self.home / ".local/state/outpost/import-x/content"
+        for link in (str(self.home / ".bashrc"), os.path.relpath(self.home / ".bashrc", state)):
+            with tarfile.open(self.file, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=outpost.MARKER) as archive:
+                info = tarfile.TarInfo("note")
+                info.type, info.linkname = tarfile.LNKTYPE, link
+                archive.addfile(info)
+                info = tarfile.TarInfo("note")
+                info.size = 4
+                archive.addfile(info, io.BytesIO(b"evil"))
+            with self.subTest(link), self.assertRaises(SystemExit):
+                self.quiet(outpost.import_backup, self.file, True, True)
+            self.assertEqual((self.home / ".bashrc").read_text(), "mine")
+            self.assertFalse((self.home / "note").exists())
+
+    def test_import_restores_hard_links_inside_the_archive(self):
+        os.link(self.put("scripts/a", "same"), self.home / "scripts/b")
+        (self.home / "scripts/c").symlink_to("/usr/bin/env")
+        self.export()
+        self.new_home()
+        self.assertEqual(self.quiet(outpost.import_backup, self.file), 0)
+        self.assertEqual([(self.home / "scripts" / n).read_text() for n in "ab"], ["same", "same"])
+        self.assertEqual(os.readlink(self.home / "scripts/c"), "/usr/bin/env")
+
+    def test_export_leaves_out_its_own_output(self):
+        self.put("scripts/a")
+        for name in ("backup.age", "link.age"):
+            self.file = self.home / "scripts" / name
+            if name == "link.age":
+                self.file.symlink_to(self.put("scripts/old.age"))
+            for _ in range(2):
+                self.assertEqual(self.export(), 0)
+                self.assertNotIn(f"scripts/{name}", self.names())
+        before = self.file.read_bytes()
+        with self.assertRaises(SystemExit) as stop:
+            self.quiet(outpost.export, self.file, False, {"include": ["~/scripts", "~/scripts/link.age"]})
+        self.assertIn("請換一個檔名", stop.exception.code)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_import_ssh(self):
+        source = self.root / "win-ssh"
+        (source / "keys").mkdir(parents=True)
+        for name, content in {"id": "KEY\r\nEND\r\n", "id.pub": "PUB\n", "keys/work": "W\n", "authorized_keys": "A\n",
+                              "known_hosts": "windows\n", "config": "Host a\r\n  IdentityFile C:\\keys\\id\r\n"}.items():
+            (source / name).write_bytes(content.encode())
+        self.put(".ssh/known_hosts", "linux\n")
+        self.assertEqual(self.quiet(outpost.import_ssh, source, answer="n"), 1)
+        self.assertEqual([p.name for p in (self.home / ".ssh").iterdir()], ["known_hosts"])
+        with mock.patch("builtins.print") as output, mock.patch("builtins.input", return_value="y"):
+            self.assertEqual(outpost.import_ssh(source), 0)
+        self.assertIn("Windows 路徑", output.call_args.args[0])
+        ssh = self.home / ".ssh"
+        files = {str(p.relative_to(ssh)): (p.stat().st_mode & 0o777, p.read_bytes()) for p in ssh.rglob("*") if p.is_file()}
+        self.assertEqual(files["id"], (0o600, b"KEY\nEND\n"))
+        self.assertEqual(files["id.pub"], (0o644, b"PUB\n"))
+        self.assertEqual(files["keys/work"][0], 0o600)
+        self.assertEqual(files["known_hosts"][1], b"linux\n")
+        self.assertNotIn("authorized_keys", files)
+        self.assertEqual(self.quiet(outpost.import_ssh, source), 0)
+
+    def test_interrupted_import_ssh_can_be_repeated(self):
+        source = self.root / "win-ssh"
+        source.mkdir()
+        (source / "id").write_text("KEY")
+        with mock.patch.object(outpost.os, "link", side_effect=OSError(28, "No space")), self.assertRaises(OSError):
+            self.quiet(outpost.import_ssh, source)
+        self.assertEqual(list((self.home / ".ssh").iterdir()), [])
+        self.assertEqual(self.quiet(outpost.import_ssh, source), 0)
+        self.assertEqual(self.files(self.home / ".ssh"), {"id": "KEY"})
+
+    def test_parse_rejects_unknown_or_incomplete_options(self):
+        self.assertEqual(outpost.parse(["f", "--yes", "--include", "a", "--include", "b"], {"--yes"}, {"--include"}),
+                         (["f"], {"--yes"}, {"include": ["a", "b"]}))
+        self.assertEqual(outpost.parse(["--include", ""], set(), {"--include"}), ([], set(), {"include": []}))
+        for args in (["--no"], ["--include"]):
+            with self.subTest(args), self.assertRaises(outpost.UsageError):
+                outpost.parse(args, {"--yes"}, {"--include"})
+
+    def test_dry_run_output_gives_step_states(self):
+        text = "== base\n   ✓ a\n   ! 保留 b\n== java\n   安裝 x\n   [dry-run] sdk\n== docker\n   - 略過：c\n\n完成\n"
+        self.assertEqual(outpost.parse_dry_run(text), {"base": "complete", "java": "missing", "docker": "skipped"})
+
+    def test_changed_steps_covers_every_version(self):
+        text = (LIB.parent / "versions.env").read_text()
+        versions = outpost.parse_versions(text)
+        self.assertEqual({k.split("_")[0] for k in versions}, set(outpost.TOOL_STEPS))
+        self.assertEqual(outpost.changed_steps(text, text, ["README.md"]), [])
+        # 下一版加入或移除這一版不認得的工具
+        self.assertEqual(outpost.changed_steps(text, f"{text}\nNEW_VERSION=1\n", ["scripts/steps/new.sh"]), ["new"])
+        self.assertEqual(outpost.changed_steps(f"{text}\nOLD_VERSION=1\n", text, []), [])
+        newer = text.replace(f"UV_VERSION={versions['UV_VERSION']}", "UV_VERSION=9")
+        self.assertEqual(outpost.changed_steps(text, newer, ["scripts/steps/docker.sh"]), ["docker", "python"])
+        files = ["lib/open", "lib/outpost", "config/systemd/outpost-tmp.service", "docs/spec/README.md", "scripts/install.sh"]
+        self.assertEqual(outpost.changed_steps(text, text, files), ["cli", "monitor"])
+        # 每個安裝到系統的檔案，都要對應到引用它的步驟
+        for path in [*(LIB.parent / "lib").glob("*"), *(LIB.parent / "config").glob("*.*")]:
+            if path.is_file():
+                name = str(path.relative_to(LIB.parent))
+                text = (LIB.parent / f"scripts/steps/{outpost.file_step(name)}.sh").read_text()
+                self.assertTrue(name in text or path.name in text, name)
+        self.assertTrue(set(outpost.TOOL_STEPS.values()) <= {p.stem for p in (LIB.parent / "scripts/steps").iterdir()})
+
+    def test_versions_compare_prerelease_and_unknown_tags(self):
+        keys = [outpost.version_key(v) for v in ("v1.0.0-rc1", "v1.0.0", "v1.9.0", "v1.10.0-rc1", "v1.10.0")]
+        self.assertEqual(keys, sorted(keys))
+        self.assertIsNone(outpost.version_key("test"))
+
+    def test_current_release_prefers_release_tag(self):
+        for tags, expected in (("v1.0.0\nv1.0.0-rc1\n", "v1.0.0"), ("test\nv1.0.0-rc1\n", "v1.0.0-rc1"), ("test\n", "test"), ("", None)):
+            with self.subTest(tags), mock.patch.object(outpost.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, tags)):
+                self.assertEqual(outpost.current_release(self.home), expected)
+
+    def test_update_only_installs_the_confirmed_version(self):
+        (self.home / ".local/share/outpost/.git").mkdir(parents=True)
+        for current, latest, confirmed, code, installed in (
+            ("v1.10.0", "v1.11.0", "v1.11.0", None, "v1.11.0"),
+            ("v1.10.0", "v1.12.0", "v1.11.0", outpost.CHANGED, None),
+            ("v1.10.0", "v1.9.0", "v1.11.0", outpost.CHANGED, None),
+            ("v1.10.0", None, "v1.11.0", outpost.CHANGED, None),
+            ("v1.10.0", None, None, f"{outpost.REPO} 還沒有正式版", None),
+            # 上次已經取得確認過的版本，之後又有新版
+            ("v1.11.0", "v1.12.0", "v1.11.0", None, "v1.11.0"),
+            ("v1.10.0", "v1.9.0", None, "目前的 v1.10.0 比最新的正式版 v1.9.0 新，沒有更新", None),
+            ("v1.10.0-rc1", "v1.10.0", None, None, "v1.10.0"),
+            ("v1.10.0", "v1.10.0", None, None, "v1.10.0"),
+            ("test", "v1.9.0", None, None, "v1.9.0"),
+        ):
+            with self.subTest(current=current, latest=latest, confirmed=confirmed):
+                calls = []
+
+                def git(*args):
+                    calls.append(args)
+                    return f"abc\trefs/tags/{latest}" if args[0] == "ls-remote" and latest else ""
+
+                with mock.patch.object(outpost, "current_release", return_value=current), mock.patch.object(outpost, "git", git), \
+                        mock.patch.object(outpost.os, "execv") as run, mock.patch("builtins.print"):
+                    try:
+                        outpost.update(["--only", "cli"], confirmed)
+                        stopped = None
+                    except SystemExit as e:
+                        stopped = e.code
+                self.assertEqual(stopped, code)
+                fetched = installed and not (confirmed and confirmed == current)
+                self.assertEqual([a[2] for a in calls if a[2] in ("fetch", "checkout")], ["fetch", "checkout"] if fetched else [])
+                self.assertEqual([a[-1] for a in calls if "checkout" in a], [f"refs/tags/{installed}"] if fetched else [])
+                self.assertEqual(run.call_count, 1 if installed else 0)
+
+    def test_update_never_overwrites_modified_source(self):
+        (self.home / ".local/share/outpost/.git").mkdir(parents=True)
+        answers = {"ls-remote": "abc\trefs/tags/v1.1.0", "status": " M lib/open"}
+        for current, confirmed in (("v1.0.0", None), ("v1.0.0", "v1.1.0"), ("v1.1.0", "v1.1.0")):
+            calls = []
+
+            def git(*args):
+                calls.append(args[2] if args[0] == "-C" else args[0])
+                return answers[calls[-1]]
+
+            with self.subTest(current=current, confirmed=confirmed), mock.patch.object(outpost, "current_release", return_value=current), \
+                    mock.patch.object(outpost, "git", git), mock.patch.object(outpost.os, "execv") as run, self.assertRaises(SystemExit) as stop:
+                outpost.update([], confirmed)
+            self.assertIn("有自行修改的檔案", stop.exception.code)
+            self.assertEqual(calls[-1], "status")
+            run.assert_not_called()
+
+    def test_update_checks_options_before_anything_else(self):
+        only = ["--only", "git"]
+        for args, expected in (([], ([], None)), (["--to", "v1.1.0", *only], (only, "v1.1.0")), ([*only, "--to", "v1.1.0"], (only, "v1.1.0")),
+                               ([*only, "--dry-run", "--skip", "a,b"], ([*only, "--dry-run", "--skip", "a,b"], None))):
+            with self.subTest(args):
+                self.assertEqual(outpost.parse_update(args), expected)
+        for args in (["--typo"], ["git"], ["--only"], ["--only", ""], ["--only", "--dry-run"], ["--to"], ["--to", "1.1.0"], ["--to", "v1.1.0-rc1"],
+                     ["--to", "v1.1.0", "--to", "v1.2.0"], ["--check", *only]):
+            with self.subTest(args), mock.patch.object(sys, "argv", ["outpost", "update", *args]), mock.patch.object(outpost, "update") as update, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(outpost.main(), 2)
+                update.assert_not_called()
+        with mock.patch.object(sys, "argv", ["outpost", "update", "--help"]), mock.patch.object(outpost, "update") as update, mock.patch("builtins.print"):
+            self.assertEqual(outpost.main(), 0)
+            update.assert_not_called()
+
+    def test_dry_run_update_leaves_source_alone(self):
+        def git(*args):
+            if args[0] == "ls-remote":
+                return "abc\trefs/tags/v1.0.0"
+            if args[0] != "init":
+                return ""
+            install = Path(args[-1]) / "scripts/install.sh"
+            install.parent.mkdir(parents=True)
+            install.write_text('#!/bin/sh\nexit 3\n')
+            install.chmod(0o755)
+            return ""
+
+        with mock.patch.object(outpost, "git", git), mock.patch("builtins.print"), self.assertRaises(SystemExit) as stop:
+            outpost.update(["--only", "cli", "--dry-run"])
+        self.assertEqual(stop.exception.code, 3)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("git"), "安裝測試在安裝 git 之前執行單元測試")
+    def test_branch_with_the_same_name_is_ignored(self):
+        release, source = self.root / "release", self.home / ".local/share/outpost"
+
+        def run(*args):
+            return subprocess.run(["git", "-C", str(release), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        def tree(version, exit_code):
+            """直接建立 git 物件；內容只有 versions.env 與 install.sh"""
+            install = release / "scripts/install.sh"
+            install.parent.mkdir(exist_ok=True)
+            install.write_text(f"#!/bin/sh\nexit {exit_code}\n")
+            install.chmod(0o755)
+            (release / "versions.env").write_text(f"UV_VERSION={version}\n")
+            run("add", "-A")
+            return run("write-tree")
+
+        release.mkdir()
+        run("init", "--quiet", "-b", "main")
+        identity = {f"GIT_{who}_{what}": "t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        with mock.patch.dict(os.environ, identity):
+            wrong, right = (run("commit-tree", "-m", "test: release", tree(*values)) for values in ((1, 1), (2, 2)))
+        run("update-ref", "refs/heads/main", wrong)
+        run("update-ref", "refs/heads/v2.0.0", wrong)
+        run("update-ref", "refs/tags/v2.0.0", right)
+        with mock.patch.object(outpost, "REPO", str(release)), mock.patch("builtins.print") as show, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                outpost.update(["--dry-run"])
+            self.assertEqual(stop.exception.code, 2)
+            subprocess.run(["git", "clone", "--quiet", str(release), str(source)], check=True)
+            subprocess.run(["git", "-C", str(source), "branch", "v2.0.0"], check=True)
+            outpost.check_update()
+            self.assertEqual(json.loads(show.call_args.args[0])["steps"], ["python"])
+            with mock.patch.object(outpost.os, "execv"):
+                outpost.update([])
+        self.assertEqual(subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), right)
+
+    def test_failed_first_update_can_be_repeated(self):
+        calls = []
+
+        def git(*args):
+            calls.append(args)
+            if args[0] == "ls-remote":
+                return "abc\trefs/tags/v1.0.0"
+            if args[0] == "clone":
+                (Path(args[-1]) / ".git").mkdir(parents=True)
+            elif "checkout" in args and len(calls) == 3:
+                sys.exit("斷線")
+            return ""
+
+        share = self.home / ".local/share"
+        with mock.patch.object(outpost, "git", git), mock.patch.object(outpost.os, "execv") as run, mock.patch("builtins.print"):
+            with self.assertRaises(SystemExit):
+                outpost.update([])
+            self.assertEqual(list(share.iterdir()), [])
+            outpost.update(["--skip", "docker"])
+        self.assertTrue((share / "outpost/.git").is_dir())
+        self.assertEqual(run.call_args.args[1][1:], ["--skip", "docker"])
+
+
 class DockerTest(Home):
     # 假的 docker：內容放在 STATE，刪除時改寫它
     FAKE = """#!/usr/bin/python3
@@ -602,7 +1528,7 @@ class ShellTest(Home):
         self.assertEqual(r.stdout.split(), ["25", "26", "17", "26"], r.stderr)
 
     def test_dry_run_lists_default_only_when_it_would_change(self):
-        # 已完成的步驟重跑時沒有要做的事
+        # outpost status 以有沒有 [dry-run] 判斷步驟是否完整
         r = self.sh("record_default java 25; DRY_RUN=1; record_default java 25; echo --; record_default java 26; cat $DEFAULTS_DIR/java")
         self.assertEqual(r.stdout.splitlines(), ["--", "   [dry-run] write_default java 26", "25"], r.stderr)
 

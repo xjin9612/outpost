@@ -2,9 +2,9 @@
 
 | 測試 | 內容 | 執行 |
 |---|---|---|
-| 單元測試 | 設定檔解析、通知管道的選擇、`/tmp` 門檻與清理條件、Docker 的清理範圍、`common.sh` 修改檔案的函式；不真的發通知 | `tests/test_tools.py` |
+| 單元測試 | 設定檔解析、匯出與匯入、通知管道的選擇、`/tmp` 門檻與清理條件、Docker 的清理範圍、`common.sh` 修改檔案的函式；不真的發通知 | `tests/test_tools.py` |
 | 安裝測試 | 在乾淨的 `ubuntu:26.04` 容器執行以下項目 | `tests/run.sh`，需要 Docker |
-| 冒煙測試 | 逐一確認指令、版本與設定 | `bash -lic tests/smoke.sh`，安裝後的 WSL 也能執行；只用在剛完成的完整安裝：用過 `--skip`、改過預設版本或保留既有工具時，會列為失敗；沒有安裝 docker 時略過 |
+| 冒煙測試 | 逐一確認指令、版本與設定 | `bash -lic tests/smoke.sh`，安裝後的 WSL 也能執行；只用在剛完成的完整安裝：用過 `--skip`、改過預設版本或保留既有工具時，會列為失敗，改用 `outpost status` 檢查；沒有安裝 docker 時略過 |
 | 靜態檢查 | shell 腳本沒有警告 | `shellcheck` |
 
 安裝測試依序確認：
@@ -17,14 +17,16 @@
 6. 保留既有的 `initTimeout` 與 git 設定。
 7. 補回缺少的 `uvx` 與版本不同的 Corepack。
 8. 保留使用者選的預設 Node 與 Java、較新的 `gh`；已有 `docker-ce` 時不安裝 `docker.io`。
-9. 目錄清單可以是空的。
-10. 步驟失敗時提示重跑原本的範圍，`~/.bashrc` 不變。
+9. 以真正的 `age` 匯出與匯入；密碼不一致時不留下檔案。
+10. 從舊版更新到新版，不採用預覽版。
+11. 目錄清單可以是空的。
+12. 步驟失敗時提示重跑原本的範圍，`~/.bashrc` 不變。
 
 「沒有變動」比對套件清單，以及 `/etc`、`/usr/local`、`/home` 內所有項目的路徑、權限、擁有者；檔案與連結另外比對大小、修改時間與連結目標。
 
 容器以環境變數 `OUTPOST_WSL=1` 視為 WSL。裡面沒有 systemd 與 Windows，以下項目要在真正的 WSL 確認：
 
-- 以 `systemctl --user mask` 停用 `outpost-tmp.timer` 後，重跑安裝不會重新啟用。
+- 以 `systemctl --user mask` 停用 `outpost-tmp.timer` 後，更新不會重新啟用。
 - `outpost-tmp.timer` 定時執行並跳出 Windows 通知。
 - `~/win`、`~/Downloads` 連到正確位置。
 - Docker 服務可以執行容器，Windows 能連到容器的連接埠。

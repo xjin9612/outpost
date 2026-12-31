@@ -10,7 +10,7 @@ DRY_RUN=${DRY_RUN:-0}
 log()  { printf '   %s\n' "$*"; }
 skip() { printf '   ✓ %s\n' "$*"; }
 keep() { printf '   ! 保留 %s\n' "$*"; }
-# 沒有安裝，但不算失敗
+# 沒有安裝，但不算失敗；outpost status 依這個格式回報為略過
 omit() { printf '   - 略過：%s\n' "$*"; }
 die()  { printf '   ✗ %s\n' "$*" >&2; exit 1; }
 

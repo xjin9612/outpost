@@ -6,7 +6,7 @@ apt_install python3
 LIB=/usr/local/lib/outpost
 UNITS=/usr/local/lib/systemd/user
 install_file "$ROOT/lib/outpost_common.py" "$LIB/outpost_common.py" 0644
-for name in notify tg-bot outpost-tmp; do
+for name in outpost notify tg-bot outpost-tmp; do
     install_file "$ROOT/lib/$name" "$LIB/$name" 0755
     link_file "$LIB/$name" "/usr/local/bin/$name"
 done

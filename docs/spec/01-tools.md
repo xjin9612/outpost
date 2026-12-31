@@ -55,7 +55,7 @@
 | `postgresql-client` | `psql` |
 | `bubblewrap` | Codex 與 Claude Code 在 Linux 上的沙箱依賴它 |
 | `socat` | Claude Code 的沙箱依賴它（[Set up Bash sandboxing](https://code.claude.com/docs/en/sandbox-setup)） |
-| `age` | 檔案加密 |
+| `age` | 檔案加密；`outpost export` 用它加密匯出檔 |
 | `poppler-utils` | `pdftotext`；讓 agent 讀 PDF |
 | `opencc` | 繁簡轉換 |
 | `chafa` | 在終端機顯示圖片；Windows Terminal 1.22 起支援 Sixel |
