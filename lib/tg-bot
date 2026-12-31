@@ -1,0 +1,227 @@
+#!/usr/bin/python3
+"""Telegram 機器人設定與發送。每個機器人一個設定檔：~/.config/tg-bots/<名稱>.env。
+
+  tg-bot setup <名稱>        貼上 BotFather 的訊息，私訊機器人後自動取得 chat id
+  tg-bot rechat <名稱>       沿用 token，重新取得 chat id
+  tg-bot test <名稱>         發送測試訊息
+  tg-bot send <名稱> [文字]  發送訊息；不給文字時讀 stdin
+  tg-bot list                列出已設定的機器人（不顯示 token）
+
+設定檔內容為 TG_BOT_TOKEN、TG_CHAT_ID、TG_BOT_USERNAME，權限 600，可直接被 shell source 或其他程式讀取。
+"""
+import argparse
+import json
+import os
+import re
+import select
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config" / "tg-bots"
+TOKEN_RE = re.compile(r"\b(\d{6,}:[A-Za-z0-9_-]{30,})(?![A-Za-z0-9_-])")
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+WAIT_SECONDS = 300
+
+
+class TgError(Exception):
+    pass
+
+
+def api(token: str, method: str, payload: dict | None = None, timeout: float = 15) -> object:
+    """呼叫 Bot API；錯誤訊息只含 API 的說明，不含 URL 與 token。"""
+    data = json.dumps(payload or {}).encode()
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}", data=data, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.load(e)
+        except ValueError:
+            raise TgError(f"HTTP {e.code}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise TgError(f"連不到 api.telegram.org：{getattr(e, 'reason', e)}") from None
+    if not body.get("ok"):
+        raise TgError(body.get("description", "未知錯誤"))
+    return body["result"]
+
+
+def config_path(name: str) -> Path:
+    if not NAME_RE.match(name):
+        sys.exit(f"名稱只能用英數字、底線、連字號：{name}")
+    return CONFIG_DIR / f"{name}.env"
+
+
+def load(name: str) -> dict:
+    path = config_path(name)
+    if not path.exists():
+        sys.exit(f"找不到 {path}，請先執行 tg-bot setup {name}")
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key.strip()] = value.strip()
+    if not values.get("TG_BOT_TOKEN"):
+        sys.exit(f"{path} 缺少 TG_BOT_TOKEN，請重新執行 tg-bot setup {name}")
+    return values
+
+
+def save(name: str, token: str, chat_id: str, username: str) -> Path:
+    path = config_path(name)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(CONFIG_DIR, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix=f".{name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"TG_BOT_TOKEN={token}\nTG_CHAT_ID={chat_id}\nTG_BOT_USERNAME={username}\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return path
+
+
+def drain_stdin() -> None:
+    """丟掉貼上時殘留的其餘行，避免被下一個提問讀走。
+
+    直接讀 fd 0：經過 sys.stdin 會把整段貼上內容吃進 Python 的緩衝區，select 就看不到。
+    """
+    while select.select([0], [], [], 0.3)[0]:
+        if not os.read(0, 65536):
+            break
+
+
+def read_token() -> str:
+    print("貼上 BotFather 回覆的整段訊息（讀到 token 即停止）：", flush=True)
+    text = ""
+    while True:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            sys.exit("沒有在輸入中找到 token，沒有修改設定")
+        text += chunk.decode("utf-8", "replace")
+        m = TOKEN_RE.search(text)
+        # token 後面還沒出現換行時可能只讀到一半
+        if m and (m.end() < len(text.rstrip("\r\n")) or text.endswith("\n")):
+            drain_stdin()
+            return m.group(1)
+
+
+def ask(prompt: str) -> str:
+    drain_stdin()
+    return input(prompt).strip()
+
+
+def chat_label(chat: dict) -> str:
+    name = chat.get("title") or " ".join(filter(None, [chat.get("first_name"), chat.get("last_name")]))
+    user = f" @{chat['username']}" if chat.get("username") else ""
+    return f"{name}{user} [{chat.get('type', '?')}]"
+
+
+def wait_for_chat(token: str, username: str) -> str:
+    """等使用者私訊機器人，再由使用者確認；任何人都能私訊機器人，因此不自動採用。"""
+    print(f"請在 Telegram 開啟 https://t.me/{username} ，按 Start 或傳任意訊息（最多等 {WAIT_SECONDS // 60} 分鐘，Ctrl-C 取消）…")
+    chats: dict[str, dict] = {}
+    offset = None
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not chats and time.monotonic() < deadline:
+        payload = {"timeout": 25, "allowed_updates": ["message", "my_chat_member"]}
+        if offset is not None:
+            payload["offset"] = offset
+        for update in api(token, "getUpdates", payload, timeout=35):
+            offset = update["update_id"] + 1
+            chat = (update.get("message") or update.get("my_chat_member") or {}).get("chat")
+            if chat:
+                chats[str(chat["id"])] = chat
+    if not chats:
+        sys.exit("等候逾時，機器人沒有收到訊息；沒有修改設定")
+    items = list(chats.items())
+    if len(items) == 1:
+        cid, chat = items[0]
+        if ask(f"收到 {chat_label(chat)} 的訊息，是你嗎？[Y/n] ").lower() not in ("", "y", "yes"):
+            sys.exit("已取消，沒有修改設定")
+        return cid
+    for i, (cid, chat) in enumerate(items, 1):
+        print(f"  {i}. {chat_label(chat)} chat_id={cid}")
+    choice = ask("選擇你的對話編號：")
+    if not choice.isdigit() or not 1 <= int(choice) <= len(items):
+        sys.exit("無效的編號，沒有修改設定")
+    return items[int(choice) - 1][0]
+
+
+def send(token: str, chat_id: str, text: str) -> None:
+    api(token, "sendMessage", {"chat_id": chat_id, "text": text})
+
+
+def cmd_setup(name: str) -> None:
+    path = config_path(name)
+    if path.exists() and ask(f"{path} 已存在，要覆蓋嗎？[y/N] ").lower() not in ("y", "yes"):
+        sys.exit("沒有修改設定")
+    token = read_token()
+    username = api(token, "getMe")["username"]
+    print(f"token 有效：@{username}")
+    finish(name, token, username)
+
+
+def cmd_rechat(name: str) -> None:
+    token = load(name)["TG_BOT_TOKEN"]
+    username = api(token, "getMe")["username"]
+    finish(name, token, username)
+
+
+def finish(name: str, token: str, username: str) -> None:
+    chat_id = wait_for_chat(token, username)
+    send(token, chat_id, f"tg-bot：「{name}」設定完成")
+    path = save(name, token, chat_id, username)
+    print(f"已發送測試訊息，設定寫入 {path}（權限 600）")
+
+
+def cmd_list() -> None:
+    files = sorted(CONFIG_DIR.glob("*.env")) if CONFIG_DIR.exists() else []
+    if not files:
+        print("尚未設定任何機器人")
+    for path in files:
+        values = load(path.stem)
+        print(f"{path.stem}\t@{values.get('TG_BOT_USERNAME', '?')}\tchat_id={values.get('TG_CHAT_ID', '?')}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for cmd in ("setup", "rechat", "test"):
+        sub.add_parser(cmd).add_argument("name")
+    p = sub.add_parser("send")
+    p.add_argument("name")
+    p.add_argument("text", nargs="*")
+    sub.add_parser("list")
+    args = parser.parse_args()
+    try:
+        if args.cmd == "setup":
+            cmd_setup(args.name)
+        elif args.cmd == "rechat":
+            cmd_rechat(args.name)
+        elif args.cmd == "list":
+            cmd_list()
+        else:
+            cfg = load(args.name)
+            if not cfg.get("TG_CHAT_ID"):
+                sys.exit(f"缺少 TG_CHAT_ID，請執行 tg-bot rechat {args.name}")
+            text = f"tg-bot：「{args.name}」測試訊息" if args.cmd == "test" else (" ".join(args.text) or sys.stdin.read())
+            if not text.strip():
+                sys.exit("沒有要發送的內容")
+            send(cfg["TG_BOT_TOKEN"], cfg["TG_CHAT_ID"], text)
+            print("已發送")
+    except TgError as e:
+        sys.exit(f"Telegram API 錯誤：{e}")
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\n已取消，沒有修改設定")
+
+
+if __name__ == "__main__":
+    main()

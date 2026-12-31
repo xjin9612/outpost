@@ -1,0 +1,237 @@
+#!/usr/bin/python3
+"""查看與清理 Docker 占用的空間。不刪除容器與具名 volume。
+
+  outpost-docker status          顯示各類占用與最大的項目
+  outpost-docker clean [--all]   列出沒有標籤的 image、建置快取與匿名 volume，確認後刪除；
+                                 --all 另外包含沒有容器使用的 image，之後要用時得重新下載
+  outpost-docker list            以 JSON 列出可以清理的項目
+  outpost-docker remove <key>... 刪除 list 列出的項目，不詢問；最後以 JSON 輸出結果
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+
+NONE = "<none>"
+ANONYMOUS = "com.docker.volume.anonymous"
+UNITS = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+TOP = 5
+KINDS = {"untagged": "沒有標籤的 image", "cache": "建置快取", "image": "沒有容器使用的 image", "volume": "匿名 volume"}
+
+
+class Unavailable(Exception):
+    """無法使用 Docker。reason 是 missing（沒有安裝）或 offline（連不到）。"""
+
+    def __init__(self, reason: str, detail: str):
+        super().__init__(detail)
+        self.reason = reason
+
+
+def docker(*args: str, partial: bool = False) -> str:
+    """回傳輸出。partial 用在查詢多個項目，其中有些已經不存在時仍回傳其他的。"""
+    if not shutil.which("docker"):
+        raise Unavailable("missing", "這個環境沒有 docker 指令")
+    r = subprocess.run(["docker", *args], capture_output=True, text=True)
+    if r.returncode != 0 and not partial:
+        raise Unavailable("offline", r.stderr.strip() or f"docker {args[0]} 失敗")
+    return r.stdout
+
+
+def parse_size(text: str) -> int:
+    """docker 的大小是十進位單位的文字，例如 1.5GB。"""
+    m = re.match(r"([\d.]+)([kMGT]?B)", text)
+    return int(float(m[1]) * UNITS[m[2]]) if m else 0
+
+
+def human(size: int) -> str:
+    unit = next(u for u in ("TB", "GB", "MB", "kB", "B") if size >= UNITS[u] or u == "B")
+    return f"{size / UNITS[unit]:.{1 if unit in ('GB', 'TB') else 0}f} {unit}"
+
+
+def image_tags() -> dict[str, list[str]]:
+    """每個 image 全部的標籤；沒有容器使用的才列出。system df 只有第一個標籤，不能用。"""
+    tags: dict[str, list[str]] = {}
+    for row in map(json.loads, docker("image", "ls", "--all", "--no-trunc", "--format", "{{json .}}").splitlines()):
+        # 舊版 docker 的這個欄位是 N/A，由刪除指令檢查
+        if row["Containers"] in ("0", "N/A"):
+            names = tags.setdefault(row["ID"], [])
+            if row["Tag"] != NONE:
+                names.append(f"{row['Repository']}:{row['Tag']}")
+    return {digest: sorted(names) for digest, names in tags.items()}
+
+
+def images(rows: list[dict]) -> list[dict]:
+    tags = image_tags()
+    items = []
+    for row in rows:
+        if row["Containers"] == "0" and row["ID"] in tags:
+            names = tags[row["ID"]]
+            named = names or row["Repository"] != NONE
+            items.append({"key": f"image:{','.join(names)}@{row['ID']}", "kind": "image" if named else "untagged",
+                          "name": ", ".join(names) or (row["Repository"] if named else row["ID"].removeprefix("sha256:")[:12]),
+                          "created": row["CreatedAt"][:10], "size": parse_size(row["UniqueSize"])})
+    return items
+
+
+def anonymous_volumes(names: list[str]) -> dict[str, str]:
+    """其中的匿名 volume 與建立時間。名稱看不出是不是匿名，沒有 Docker 加的標記時不列出。"""
+    text = docker("volume", "inspect", "--format", "{{json .}}", *names, partial=True) if names else ""
+    return {v["Name"]: v["CreatedAt"] for v in map(json.loads, text.splitlines()) if ANONYMOUS in (v["Labels"] or {})}
+
+
+def volumes(rows: list[dict]) -> list[dict]:
+    sizes = {row["Name"]: parse_size(row["Size"]) for row in rows if row["Links"] == "0"}
+    return [{"key": f"volume:{name}@{created}", "kind": "volume", "name": name[:12], "created": created[:10], "size": sizes[name]}
+            for name, created in anonymous_volumes([*sizes]).items()]
+
+
+def usage() -> dict[str, dict]:
+    rows = [json.loads(line) for line in docker("system", "df", "--format", "{{json .}}").splitlines()]
+    return {row["Type"]: row for row in rows}
+
+
+def collect() -> dict:
+    """可以清理的項目，由大到小，以及 Docker 的名稱與各類總占用。"""
+    server = docker("info", "--format", "{{.OperatingSystem}}").strip()
+    totals = usage()
+    data = json.loads(docker("system", "df", "-v", "--format", "{{json .}}"))
+    cache = parse_size(totals["Build Cache"]["Reclaimable"])
+    items = images(data["Images"]) + volumes(data["Volumes"])
+    if cache:
+        items.append({"key": "cache", "kind": "cache", "name": KINDS["cache"], "created": "", "size": cache})
+    items.sort(key=lambda item: -item["size"])
+    return {"server": server, "items": items, "totals": {kind: parse_size(row["Size"]) for kind, row in totals.items()}}
+
+
+def delete(item: dict) -> str | None:
+    """刪除一個項目，回傳失敗的原因。前面的項目可能刪很久，所以刪除前各自再核對一次。"""
+    kind, _, target = item["key"].partition(":")
+    names, _, identity = target.partition("@")
+    changed = "列出之後有變動，或開始使用"
+    if kind == "image":
+        tags = names.split(",") if names else []
+        if image_tags().get(identity) != tags:
+            return changed
+        # 只有一個標籤時用 ID 刪除，標籤在這之後改指向其他 image 也不會刪錯
+        command = ["image", "rm", *(tags if len(tags) > 1 else [identity])]
+    elif kind == "volume":
+        if anonymous_volumes([names]).get(names) != identity:
+            return changed
+        command = ["volume", "rm", names]
+    else:
+        command = ["builder", "prune", "--force"]
+    # 使用中的項目，docker 會拒絕刪除
+    r = subprocess.run(["docker", *command], capture_output=True, text=True)
+    return None if r.returncode == 0 else r.stderr.strip()
+
+
+def remove(keys: list[str]) -> dict:
+    """只刪除和列出時相同，而且仍然可以清理的項目。"""
+    found = {item["key"]: item for item in collect()["items"]}
+    failed = freed = 0
+    # 先刪 image，它的部分內容可能和快取共用
+    for key in sorted(dict.fromkeys(keys), key=lambda k: ("image", "cache", "volume").index(k.partition(":")[0])):
+        item = found.get(key)
+        try:
+            error = delete(item) if item else "已經不存在、有變動，或開始使用"
+        except Unavailable as e:
+            error = str(e)
+        failed += error is not None
+        freed += 0 if error else item["size"]
+        name = item["name"] if item else key
+        print(f"  ✗ {name}：{error}" if error else f"  ✓ {name}（{human(item['size'])}）", flush=True)
+    return {"removed": len(set(keys)) - failed, "failed": failed, "freed": freed}
+
+
+def confirm(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def total(items: list[dict]) -> str:
+    return f"{len(items)} 項，約 {human(sum(item['size'] for item in items))}"
+
+
+def status() -> int:
+    found = collect()
+    print(f"Docker：{found['server']}")
+    for kind, label in (("Images", "image"), ("Containers", "容器"), ("Local Volumes", "volume"), ("Build Cache", "建置快取")):
+        print(f"  {label}：{human(found['totals'].get(kind, 0))}")
+    print("可以清理：")
+    for kind, label in KINDS.items():
+        items = [item for item in found["items"] if item["kind"] == kind]
+        print(f"  {label}：{total(items) if items else '沒有'}")
+        for item in items[:TOP] if kind != "cache" else []:
+            print(f"    {item['name']}：{human(item['size'])}")
+    return 0
+
+
+def clean(everything: bool) -> int:
+    found = collect()
+    print(f"Docker：{found['server']}")
+    kinds = ("untagged", "cache", *(["image"] if everything else []))
+    keys = []
+    items = [item for item in found["items"] if item["kind"] in kinds]
+    if items:
+        for item in items:
+            label = "" if item["kind"] == "cache" else f"{KINDS[item['kind']]}："
+            print(f"  {label}{item['name']}（{human(item['size'])}）")
+        if confirm(f"刪除這 {total(items)}？"):
+            keys += [item["key"] for item in items]
+    unused = [item for item in found["items"] if item["kind"] == "volume"]
+    if unused:
+        print("沒有容器使用的匿名 volume，裡面可能有資料庫等資料，刪除後無法復原：")
+        for item in unused:
+            print(f"  {item['name']}（{human(item['size'])}，建立於 {item['created']}）")
+        if confirm(f"刪除這 {total(unused)}？"):
+            keys += [item["key"] for item in unused]
+    if not items and not unused:
+        print("沒有可以清理的項目")
+        return 0
+    if not keys:
+        print("沒有刪除任何東西")
+        return 0
+    result = remove(keys)
+    print(f"已刪除 {result['removed']} 項，釋放約 {human(result['freed'])}")
+    if "Docker Desktop" in found["server"]:
+        print("虛擬硬碟由 Docker Desktop 管理，Windows 的可用空間不一定會立刻增加")
+    else:
+        print("要把空間還給 Windows，再壓縮這個 WSL 的虛擬硬碟")
+    return 1 if result["failed"] else 0
+
+
+def main() -> int:
+    match sys.argv[1:]:
+        case ["status"]:
+            return status()
+        case ["clean"]:
+            return clean(False)
+        case ["clean", "--all"]:
+            return clean(True)
+        case ["list"]:
+            try:
+                print(json.dumps(collect(), ensure_ascii=False))
+            except Unavailable as e:
+                print(json.dumps({"reason": e.reason, "detail": str(e), "items": []}, ensure_ascii=False))
+            return 0
+        case ["remove", *keys] if keys and all(re.fullmatch(r"cache|(image|volume):\S+", key) for key in keys):
+            result = remove(keys)
+            print(json.dumps(result))
+            return 1 if result["failed"] else 0
+        case ["-h"] | ["--help"]:
+            print(__doc__.strip())
+            return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Unavailable as error:
+        sys.exit(f"無法使用 Docker：{error}")
+    except KeyboardInterrupt:
+        sys.exit(130)

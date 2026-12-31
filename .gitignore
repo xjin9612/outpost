@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# 祕密與本機設定（versions.env 要進版控，不可寫成 *.env）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# AI agent 的個人設定
+.claude/settings.local.json
+CLAUDE.local.md
+AGENTS.local.md
+
+# 編輯器
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# WSL 匯出檔、虛擬硬碟與封包
+*.vhdx
+*.tar
+*.tar.gz
+*.tgz
+*.wsl
+
+# 暫存
+*.log
+*.tmp
+*.bak
+*.bak-*
+tmp/
+
+# 作業系統（Zone.Identifier 是從 Windows 複製檔案進 WSL 時產生）
+.DS_Store
+Thumbs.db
+[Dd]esktop.ini
+*:Zone.Identifier

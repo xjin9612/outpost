@@ -1,0 +1,331 @@
+#!/usr/bin/python3
+"""監控與清理 /tmp。門檻在 ~/.config/outpost/config.toml 的 [monitor.tmp]。
+
+  outpost-tmp status          顯示用量與最大的目錄
+  outpost-tmp check           超過門檻時通知；由 systemd timer 每 30 分鐘執行
+  outpost-tmp clean [小時]    列出自己的、超過 24 小時（或指定時數）沒有使用的項目，確認後刪除
+"""
+import errno
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from outpost_common import load_config
+
+TMP = Path("/tmp")
+REG = "/mnt/c/Windows/System32/reg.exe"
+LXSS = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss"
+REMIND_SECONDS = 24 * 3600
+TOP = 3
+
+
+@dataclass
+class Entry:
+    path: Path
+    size: int = field(default=0, compare=False)
+    linked: dict[int, int] = field(default_factory=dict, compare=False)  # 有多個硬連結的檔案：inode 與大小
+    last_used: float = 0
+    owner: int = -1
+    items: list[tuple[str, tuple]] = field(default_factory=list)  # 所有項目的路徑與掃描時的狀態，上層在前
+    complete: bool = True  # False 表示有讀不到或在其他檔案系統的部分，不可清理
+    mixed: bool = False  # 裡面有其他帳號的項目，不可清理
+
+
+@dataclass
+class Usage:
+    entries: list[Entry] = field(default_factory=list)
+    available: int = 0
+    tmpfs: bool = False
+
+    @property
+    def size(self) -> int:
+        return total(self.entries)
+
+    @property
+    def percent(self) -> float:
+        total = self.size + self.available
+        return self.size / total * 100 if total else 0
+
+
+def total(entries: list[Entry]) -> int:
+    """大小總和；分散在不同項目的硬連結只算一次。"""
+    linked = {inode: size for e in entries for inode, size in e.linked.items()}
+    return sum(e.size - sum(e.linked.values()) for e in entries) + sum(linked.values())
+
+
+def details(st: os.stat_result) -> tuple:
+    return (stat.S_ISDIR(st.st_mode), st.st_nlink, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_uid)
+
+
+def same_item(before: tuple, now: tuple) -> bool:
+    """刪除前確認沒有異動，容許刪除其他項目時造成的變化。"""
+    is_dir, links, *_ = before
+    if now[6] != before[6]:
+        return False
+    if is_dir:
+        return now[2] == before[2]
+    # 刪除一個硬連結會改變其他連結的 ctime
+    return now[2:5 if links > 1 else 6] == before[2:5 if links > 1 else 6]
+
+
+def scan(path: Path, device: int) -> Entry:
+    """統計整個目錄樹，不跟隨 symlink、不跨檔案系統；讀不到的部分不計入大小。"""
+    entry = Entry(path)
+    pending = [str(path)]
+    while pending:
+        current = pending.pop()
+        try:
+            st = os.lstat(current)
+        except OSError:
+            entry.complete = False
+            continue
+        if st.st_dev != device:
+            entry.complete = False
+            continue
+        if not entry.items:
+            entry.owner = st.st_uid
+        entry.mixed |= st.st_uid != entry.owner
+        entry.items.append((current, details(st)))
+        is_dir = stat.S_ISDIR(st.st_mode)
+        if st.st_ino not in entry.linked:
+            entry.size += st.st_blocks * 512
+        if st.st_nlink > 1 and not is_dir:
+            entry.linked[st.st_ino] = st.st_blocks * 512
+        # 掃描本身會更新目錄的 atime，不能當作有人使用
+        entry.last_used = max(entry.last_used, st.st_mtime, st.st_ctime, 0 if is_dir else st.st_atime)
+        if is_dir:
+            try:
+                pending.extend(e.path for e in os.scandir(current))
+            except OSError:
+                entry.complete = False
+    return entry
+
+
+def is_tmpfs(root: Path) -> bool:
+    mounts = (line.split()[1:3] for line in Path("/proc/self/mounts").read_text().splitlines())
+    return [str(root), "tmpfs"] in mounts
+
+
+def parse_drive(output: str, distro: str) -> str | None:
+    """從 reg.exe query 的輸出找出發行版所在的磁碟代號。"""
+    name = drive = None
+    for line in [*output.splitlines(), "HKEY_"]:
+        if line.startswith("HKEY_"):
+            if name == distro and drive:
+                return drive
+            name = drive = None
+            continue
+        fields = line.split(None, 2)
+        if len(fields) == 3 and fields[0] == "DistributionName":
+            name = fields[2].strip()
+        elif len(fields) == 3 and fields[0] == "BasePath":
+            m = re.match(r"(?:\\\\\?\\)?([A-Za-z]):", fields[2])
+            drive = m[1].lower() if m else None
+    return None
+
+
+def host_free() -> int | None:
+    """虛擬硬碟所在的 Windows 磁碟剩餘空間；查不到時回傳 None。"""
+    try:
+        # systemd 服務沒有 WSL_DISTRO_NAME，從路徑取得：\\wsl.localhost\<名稱>\
+        root = subprocess.run(["wslpath", "-w", "/"], capture_output=True, text=True, timeout=10).stdout
+        output = subprocess.run([REG, "query", LXSS, "/s"], capture_output=True, timeout=10).stdout
+        drive = parse_drive(output.decode("utf-8", "replace"), root.strip().strip("\\").split("\\")[-1])
+        if not drive or not os.path.ismount(f"/mnt/{drive}"):
+            return None
+        v = os.statvfs(f"/mnt/{drive}")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return v.f_bavail * v.f_frsize
+
+
+def available(root: Path, tmpfs: bool) -> int:
+    v = os.statvfs(root)
+    free = v.f_bavail * v.f_frsize
+    # 虛擬硬碟標示的容量預設是 1 TB，常大於 Windows 磁碟真正剩下的空間
+    host = None if tmpfs else host_free()
+    return free if host is None else min(free, host)
+
+
+def measure(root: Path) -> Usage:
+    device = os.lstat(root).st_dev
+    entries = [scan(Path(e.path), device) for e in os.scandir(root)]
+    tmpfs = is_tmpfs(root)
+    return Usage([e for e in entries if e.last_used], available(root, tmpfs), tmpfs)
+
+
+def human(size: int) -> str:
+    return f"{size / 1024**3:.1f} GB" if size >= 1024**3 else f"{size / 1024**2:.0f} MB"
+
+
+def describe(entry: Entry) -> str:
+    return f"{entry.path.name}：{human(entry.size)}"
+
+
+def largest(usage: Usage) -> list[Entry]:
+    return sorted(usage.entries, key=lambda e: e.size, reverse=True)[:TOP]
+
+
+def state_path() -> Path:
+    return Path.home() / ".local" / "state" / "outpost" / "tmp-alerted-at"
+
+
+def read_alerted_at() -> float:
+    try:
+        return float(state_path().read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def send(title: str, body: str) -> bool:
+    return subprocess.run([str(Path(__file__).resolve().parent / "notify"), title, body]).returncode == 0
+
+
+def check(root: Path, limits: dict, now: float) -> int:
+    usage = measure(root)
+    if usage.percent < limits["max_percent"]:
+        state_path().unlink(missing_ok=True)
+        return 0
+    if now - read_alerted_at() < REMIND_SECONDS:
+        return 0
+    body = "\n".join([*(describe(e) for e in largest(usage)), "執行 outpost-tmp clean 清理"])
+    if not send(f"/tmp 過大：{human(usage.size)}，佔可用空間 {usage.percent:.0f}%", body):
+        return 1
+    state_path().parent.mkdir(parents=True, exist_ok=True)
+    state_path().write_text(str(now))
+    return 0
+
+
+def status(root: Path, limits: dict) -> int:
+    usage = measure(root)
+    where = "記憶體" if usage.tmpfs else "硬碟"
+    limit = (usage.size + usage.available) * limits["max_percent"] / 100
+    print(f"{root}（{where}）：{human(usage.size)}，佔可用空間 {usage.percent:.0f}%")
+    for entry in largest(usage):
+        print(f"  {describe(entry)}")
+    print(f"通知門檻：{limits['max_percent']:g}%，約 {human(int(limit))}")
+    return 0
+
+
+def paths_in_use() -> set[str]:
+    """目前行程開啟的檔案、工作目錄與 unix socket。"""
+    used = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        links = [proc / "cwd", proc / "exe", proc / "root"]
+        try:
+            links.extend((proc / "fd").iterdir())
+        except OSError:
+            pass
+        for link in links:
+            try:
+                used.add(os.readlink(link))
+            except OSError:
+                pass
+        try:
+            used.update(line.split(maxsplit=5)[5] for line in (proc / "maps").read_text().splitlines() if line.count("/"))
+        except (OSError, IndexError):
+            pass
+    for line in Path("/proc/net/unix").read_text().splitlines()[1:]:
+        fields = line.split(maxsplit=7)
+        if len(fields) == 8:
+            used.add(fields[7])
+    return used
+
+
+def mount_points() -> set[str]:
+    lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in lines}
+
+
+def inside(path: Path, others: set[str]) -> bool:
+    return any(p == str(path) or p.startswith(f"{path}/") for p in others)
+
+
+def stale(root: Path, hours: float, now: float) -> list[Entry]:
+    device = os.lstat(root).st_dev
+    # 同一個檔案系統的 bind mount 無法從 st_dev 看出來，另外查掛載點
+    busy = paths_in_use() | mount_points()
+    # relatime 掛載時，一天內重複讀取不會更新讀取時間，最後一次讀取可能比記錄的晚一天
+    lag = 24 if os.statvfs(root).f_flag & os.ST_RELATIME else 0
+    result = [
+        entry
+        for entry in (scan(Path(e.path), device) for e in os.scandir(root))
+        if entry.owner == os.getuid() and entry.complete and not entry.mixed and now - entry.last_used >= (hours + lag) * 3600 and not inside(entry.path, busy)
+    ]
+    return sorted(result, key=lambda e: e.size, reverse=True)
+
+
+def unchanged(entry: Entry, device: int) -> bool:
+    """列出清單之後沒有異動，也沒有開始被使用。"""
+    return scan(entry.path, device) == entry and not inside(entry.path, paths_in_use() | mount_points())
+
+
+def remove(entry: Entry) -> None:
+    """只刪除掃描時記錄的項目；之後才出現的檔案會讓 rmdir 失敗，連同所在目錄保留。"""
+    for path, before in reversed(entry.items):
+        st = os.lstat(path)
+        if not same_item(before, details(st)):
+            raise OSError(errno.ESTALE, "內容已有變動", path)
+        if stat.S_ISDIR(st.st_mode):
+            os.rmdir(path)
+        else:
+            os.unlink(path)
+
+
+def clean(root: Path, hours: float) -> int:
+    entries = stale(root, hours, time.time())
+    if not entries:
+        print(f"沒有超過 {hours:g} 小時未使用的項目")
+        return 0
+    for entry in entries:
+        print(f"  {describe(entry)}")
+    print(f"共 {len(entries)} 項，{human(total(entries))}")
+    try:
+        answer = input("全部刪除？[y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("沒有刪除任何東西")
+        return 0
+    device = os.lstat(root).st_dev
+    failed = skipped = 0
+    for entry in entries:
+        if not unchanged(entry, device):
+            skipped += 1
+            print(f"略過 {entry.path}：列出之後有異動或正在使用")
+            continue
+        try:
+            remove(entry)
+        except OSError as e:
+            failed += 1
+            print(f"沒有完全刪除 {entry.path}：{e.filename}：{e.strerror}", file=sys.stderr)
+    print(f"已刪除 {len(entries) - failed - skipped} 項")
+    return 1 if failed else 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    limits = load_config()["monitor"]["tmp"]
+    match args:
+        case ["status"]:
+            return status(TMP, limits)
+        case ["check"]:
+            return check(TMP, limits, time.time())
+        case ["clean"]:
+            return clean(TMP, 24)
+        case ["clean", hours] if hours.isdigit() and int(hours) > 0:
+            return clean(TMP, int(hours))
+        case ["-h"] | ["--help"]:
+            print(__doc__.strip())
+            return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

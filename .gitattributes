@@ -1,0 +1,28 @@
+# 預設：文字檔一律 LF，Windows 端 clone 也不轉換
+* text=auto eol=lf
+
+# 沒有副檔名的腳本不靠自動判斷
+lib/* text eol=lf
+*.sh text eol=lf diff=bash
+*.py text eol=lf diff=python
+*.md text eol=lf diff=markdown
+*.svg text eol=lf
+
+# Windows 腳本
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+
+# 二進位
+*.ico binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.ttf binary
+*.otf binary
+*.zip binary
+*.gz binary
+*.tgz binary

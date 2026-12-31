@@ -1,0 +1,7 @@
+[Unit]
+Description=檢查 /tmp 用量，過高時通知
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/outpost/outpost-tmp check
+Nice=19

@@ -1,0 +1,9 @@
+[Unit]
+Description=每 30 分鐘檢查 /tmp 用量
+
+[Timer]
+OnStartupSec=5min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+# outpost 的設定。拿掉行首的 # 才會生效；沒寫的項目用下面列出的預設值。
+# 不要把 token 或密碼寫在這裡，Telegram 機器人用 tg-bot setup <名稱> 設定。
+
+[dirs]
+# create = ["~/projects", "~/scripts"]
+# 建立 ~/win 與 ~/Downloads，連到 Windows 的家目錄與下載資料夾
+# windows_links = true
+
+[notify]
+# Windows 通知一律會跳；螢幕鎖定或閒置超過 idle_minutes 時，另外發 Telegram
+# telegram_profile = "outpost"
+# idle_minutes = 5
+
+[monitor.tmp]
+# /tmp 佔「/tmp 加上剩餘可用空間」的百分比，達到就通知。
+# 剩餘可用空間取 WSL 內與虛擬硬碟所在 Windows 磁碟兩者較小的值
+# max_percent = 50

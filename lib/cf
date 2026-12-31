@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec "$HOME/.local/share/fnm/aliases/default/bin/node" "$HOME/.local/share/cf/lib/node_modules/cf/bin/cf" "$@"

@@ -1,0 +1,128 @@
+#!/usr/bin/python3
+"""跳 Windows 通知；螢幕鎖定或閒置過久時，另外發 Telegram。
+
+  notify <標題> [內容]
+
+沒有用 tg-bot setup 設定機器人時，只跳 Windows 通知。閒置時間與機器人名稱在
+~/.config/outpost/config.toml 的 [notify]。
+"""
+import base64
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from outpost_common import load_config
+
+POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+RETRY_SECONDS = 1
+
+SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+function Text($b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
+try {
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class OutpostIdle {
+  [StructLayout(LayoutKind.Sequential)] struct LII { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII p);
+  public static uint Seconds() { var l = new LII(); l.cbSize = (uint)Marshal.SizeOf(l); GetLastInputInfo(ref l); return ((uint)Environment.TickCount - l.dwTime) / 1000; }
+}
+'@
+$away = (Get-Process LogonUI -ErrorAction SilentlyContinue) -or ([OutpostIdle]::Seconds() -ge __IDLE__)
+} catch { $away = $true }
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$x = $t.GetElementsByTagName('text')
+$x.Item(0).AppendChild($t.CreateTextNode((Text '__TITLE__'))) > $null
+$x.Item(1).AppendChild($t.CreateTextNode((Text '__BODY__'))) > $null
+$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show([Windows.UI.Notifications.ToastNotification]::new($t))
+if ($away) { 'away' } else { 'present' }
+"""
+
+
+def printable(text: str) -> str:
+    """把不能放進通知的字元（控制字元、檔名裡無效的 UTF-8）換成 �。"""
+    return re.sub(r"[^\n\t\x20-\x7e\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]", "\ufffd", text)
+
+
+def encode(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+def build_script(title: str, body: str, idle_seconds: int) -> str:
+    # PowerShell 把彎引號也當成引號，內容以 Base64 傳入才不會被當成程式解析
+    return (
+        SCRIPT.replace("__IDLE__", str(idle_seconds))
+        .replace("__TITLE__", encode(title))
+        .replace("__BODY__", encode(body))
+    )
+
+
+def run_powershell(script: str) -> str | None:
+    """回傳 stdout；無法執行時回傳 None。"""
+    exe = POWERSHELL if Path(POWERSHELL).exists() else shutil.which("powershell.exe")
+    if not exe:
+        return None
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    try:
+        r = subprocess.run(
+            [exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
+
+
+def windows_toast(title: str, body: str, idle_seconds: int) -> str | None:
+    """回傳 away 或 present；通知失敗時回傳 None。"""
+    script = build_script(title, body, idle_seconds)
+    for attempt in range(2):
+        if attempt:
+            time.sleep(RETRY_SECONDS)
+        out = run_powershell(script)
+        if out and out.split()[-1] in ("away", "present"):
+            return out.split()[-1]
+    return None
+
+
+def telegram_configured(profile: str) -> bool:
+    return (Path.home() / ".config" / "tg-bots" / f"{profile}.env").is_file()
+
+
+def telegram_send(profile: str, text: str) -> bool:
+    tg_bot = Path(__file__).resolve().parent / "tg-bot"
+    r = subprocess.run([str(tg_bot), "send", profile], input=text, text=True, capture_output=True)
+    if r.returncode != 0:
+        print(f"notify：Telegram 發送失敗：{r.stderr.strip()}", file=sys.stderr)
+    return r.returncode == 0
+
+
+def notify(title: str, body: str, config: dict) -> bool:
+    """至少一個管道送達時回傳 True。"""
+    title, body = printable(title), printable(body)
+    state = windows_toast(title, body, int(config["idle_minutes"] * 60))
+    if state is None:
+        print("notify：Windows 通知失敗", file=sys.stderr)
+    delivered = state is not None
+    # Windows 通知失敗時無法判斷人在不在，一併發 Telegram
+    if state != "present" and telegram_configured(config["telegram_profile"]):
+        text = f"{title}\n{body}" if body else title
+        delivered = telegram_send(config["telegram_profile"], text) or delivered
+    return delivered
+
+
+def main() -> int:
+    if len(sys.argv) not in (2, 3) or sys.argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if sys.argv[1:] in (["-h"], ["--help"]) else 2
+    body = sys.argv[2] if len(sys.argv) == 3 else ""
+    return 0 if notify(sys.argv[1], body, load_config()["notify"]) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

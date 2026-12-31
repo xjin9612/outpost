@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# 用 Windows 的預設程式開啟檔案或網址；沒有參數時開啟目前目錄
+set -euo pipefail
+
+(( $# )) || set -- .
+for target in "$@"; do
+    [[ $target =~ ^[a-zA-Z][a-zA-Z0-9+.-]+: ]] || target=$(wslpath -w "$target")
+    # explorer.exe 成功時也回傳 1
+    explorer.exe "$target" || true
+done

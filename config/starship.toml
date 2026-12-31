@@ -1,0 +1,35 @@
+# 只顯示路徑、git 與指令耗時，不用 Nerd Font 的圖示。
+# 語言版本模組會執行 java、python 等指令，拖慢提示列，所以不加。
+"$schema" = 'https://starship.rs/config-schema.json'
+
+format = "$directory$git_branch$git_state$git_status$cmd_duration$line_break$character"
+
+[directory]
+style = "bold cyan"
+# 顯示完整路徑；預設只留三層，而且省略時不會提示
+truncation_length = 0
+truncate_to_repo = false
+
+[git_branch]
+symbol = ""
+format = "[$branch]($style) "
+style = "purple"
+
+[git_status]
+format = "([$all_status$ahead_behind]($style) )"
+style = "yellow"
+conflicted = "衝突${count} "
+stashed = "暫存${count} "
+staged = "+${count} "
+modified = "!${count} "
+renamed = "»${count} "
+deleted = "-${count} "
+untracked = "?${count} "
+ahead = "↑${count}"
+behind = "↓${count}"
+diverged = "↑${ahead_count}↓${behind_count}"
+
+[cmd_duration]
+min_time = 2000
+format = "[$duration]($style) "
+style = "bright-black"
