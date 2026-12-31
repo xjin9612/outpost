@@ -1,8 +1,8 @@
 # outpost 規格
 
-把官方的 Ubuntu 26.04 WSL 裝成完整的開發環境。
+把官方的 Ubuntu 26.04 WSL 裝成完整的開發環境，可以用腳本或桌面版操作。
 
-技術棧：bash、Python 標準函式庫、PowerShell。授權：MIT。repo 公開。
+技術棧：bash、Python 標準函式庫、PowerShell；桌面版另用 Rust（Tauri）與 TypeScript。授權：MIT。repo 公開。
 
 ## 文件索引
 
@@ -19,6 +19,7 @@
 | [09-roadmap.md](09-roadmap.md) | 待確認事項 |
 | [10-brand.md](10-brand.md) | 命名與圖示 |
 | [11-update-backup.md](11-update-backup.md) | `outpost update`、`export`、`import`、`import-ssh` |
+| [12-desktop.md](12-desktop.md) | 桌面版 |
 | [wsl-ide-setup.md](../wsl-ide-setup.md) | 專案放在 WSL 時的 IDE 設定 |
 
 ## 收錄原則

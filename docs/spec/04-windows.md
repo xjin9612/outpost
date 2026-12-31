@@ -64,6 +64,7 @@ flowchart TD
 | 要還原的匯出檔 | 不還原 |
 | Nerd Font 字型 | 不安裝 |
 
+- 完成後在 `%LOCALAPPDATA%\outpost\environments` 建立一個檔案，[桌面版](12-desktop.md) 依它認得這個環境。
 - 不影響已有的 WSL。中途失敗時保留已建立的 WSL，並說明如何繼續。
 - 工具裝好後，還原、字型或檢查沒有完成時，最後列出這些項目，結束碼是 1。
 - 建立後確認 WSL 已經存在；需要重新開機時，`wsl --install` 回傳成功但沒有建立（[WslClient.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/common/WslClient.cpp)）。

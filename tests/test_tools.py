@@ -1452,6 +1452,112 @@ else:
             self.assertEqual((docker.parse_size(text), docker.human(size)), (size, shown))
 
 
+class UnattendedTest(Home):
+    """桌面版在虛擬終端機執行指令的輔助程式"""
+    CODE = (LIB.parent / "desktop/src-tauri/src/linux/run.py").read_text()
+
+    def start(self, script: str, password: str = "secret"):
+        boot = "import json,sys;j=json.loads(sys.stdin.buffer.readline());exec(j.pop('code'),{'j':j})"
+        process = subprocess.Popen([sys.executable, "-c", boot], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stdin.close)
+        data = {"code": self.CODE, "args": ["bash", "-c", script], "password": password, "env": {"EXTRA": "from env"}}
+        process.stdin.write(json.dumps(data).encode() + b"\n")
+        process.stdin.flush()
+        return process
+
+    def test_answers_each_password_prompt_without_leaking_it(self):
+        process = self.start('read -rsp "Password: " a; echo; echo middle; read -rsp "Again: " b; echo "*****"; [ "$a$b" = secretsecret ]; echo "$? $EXTRA"')
+        output = process.stdout.read().decode()
+        self.assertEqual(process.wait(), 0)
+        self.assertIn("middle", output)
+        self.assertIn("0 from env", output)
+        # 密碼提示要自成一行，後面的步驟名稱才認得出來
+        self.assertIn("middle", output.splitlines())
+        self.assertNotIn("secret", output)
+        self.assertNotIn("*", output)
+
+    def test_password_is_not_sent_to_commands_run_by_sudo(self):
+        # 和 sudo 相同：把外層終端機設成 raw 模式，在另一個虛擬終端機執行指令並轉送
+        relay = self.root / "relay.py"
+        relay.write_text("import pty, sys\npty.spawn(sys.argv[1:])\n")
+        got = self.root / "got"
+        slow = "for i in 1 2 3; do echo line$i; sleep 0.3; done"
+        process = self.start(f"""python3 {relay} bash -c 'read -rt 0.5 a; echo "[$a]" > {got}; {slow}'; echo after""")
+        output = process.stdout.read().decode()
+        self.assertEqual((process.wait(), got.read_text()), (0, "[]\n"))
+        self.assertNotIn("secret", output)
+        self.assertEqual(output.split(), ["line1", "line2", "line3", "after"])
+
+    def test_only_the_program_path_is_expanded(self):
+        data = {"code": self.CODE, "password": "", "env": {}, "args": ["~/.local/share/outpost/show", "~/.local/share/outpost/config", "~/x"]}
+        program = self.home / ".local/share/outpost/show"
+        program.parent.mkdir(parents=True)
+        program.write_text('#!/bin/sh\necho "$@"\n')
+        program.chmod(0o755)
+        boot = "import json,sys;j=json.loads(sys.stdin.buffer.readline());exec(j.pop('code'),{'j':j})"
+        process = subprocess.Popen([sys.executable, "-c", boot], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stdin.close)
+        process.stdin.write(json.dumps(data).encode() + b"\n")
+        process.stdin.flush()
+        self.assertEqual(process.stdout.read().decode().split(), ["~/.local/share/outpost/config", "~/x"])
+        self.assertEqual(process.wait(), 0)
+
+    def test_returns_exit_code(self):
+        process = self.start("exit 7")
+        process.stdout.read()
+        self.assertEqual(process.wait(), 7)
+
+    def test_closing_input_stops_the_command(self):
+        marker = self.root / "stopped"
+        process = self.start(f'trap "touch {marker}; exit" HUP; echo ready; while :; do sleep 0.1; done')
+        while b"ready" not in process.stdout.readline():
+            pass
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=10), 130)
+        self.assertTrue(marker.exists())
+
+
+class AccountTest(Home):
+    """桌面版建立 Linux 帳號的輔助程式；帳號與指令都用替身"""
+    CODE = (LIB.parent / "desktop/src-tauri/src/linux/user.py").read_text()
+
+    def run_code(self, account: str, conf: str | None) -> tuple[int | None, list[str]]:
+        path = self.root / "wsl.conf"
+        path.unlink(missing_ok=True)
+        if conf is not None:
+            path.write_text(conf)
+        users = [mock.Mock(pw_name=n, pw_uid=u) for n, u in (("root", 0), ("nobody", 65534), ("dev", 1000))]
+        groups = [mock.Mock(gr_name=n) for n in ("root", "sudo", "dev")]
+        code = self.CODE.replace("/etc/wsl.conf", str(path))
+        with mock.patch("pwd.getpwall", return_value=users), \
+                mock.patch("pwd.getpwnam", side_effect=lambda name: {u.pw_name: u for u in users}[name]), mock.patch("grp.getgrall", return_value=groups), \
+                mock.patch("shutil.which", return_value=None), mock.patch("subprocess.run") as run:
+            try:
+                exec(code, {"j": {"account": account, "password": "x"}})
+                result = None
+            except SystemExit as e:
+                result = e.code
+        return result, [c.args[0][0] for c in run.call_args_list]
+
+    def test_names_used_by_the_system_are_rejected(self):
+        for name in ("root", "nobody", "sudo"):
+            with self.subTest(name):
+                self.assertEqual(self.run_code(name, None), (3, []))
+
+    def test_account_can_be_created_again(self):
+        self.assertEqual(self.run_code("new", None), (None, ["adduser", "usermod", "chpasswd"]))
+        self.assertEqual(self.run_code("dev", None), (None, ["usermod", "chpasswd"]))
+
+    def test_default_account_is_replaced(self):
+        for conf, expected in ((None, ""), ("[boot]\nsystemd=true\n", "[boot]\nsystemd=true\n\n"),
+                               ("[user]\ndefault=old\n\n[boot]\nsystemd=true\n", "[boot]\nsystemd=true\n\n")):
+            with self.subTest(conf):
+                self.run_code("new", conf)
+                self.assertEqual((self.root / "wsl.conf").read_text(), f"{expected}[user]\ndefault=new\n")
+
+
 class InstallTest(Home):
     def test_stops_outside_wsl(self):
         script = LIB.parent / "scripts/install.sh"

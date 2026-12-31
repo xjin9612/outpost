@@ -1,14 +1,20 @@
 # outpost
 
-把乾淨的 Ubuntu 26.04 WSL 裝成完整的開發環境。
+把乾淨的 Ubuntu 26.04 WSL 裝成完整的開發環境，可以用桌面版或腳本操作。
 
 需求：Windows 10 或 11、支援 `--name` 的 WSL（執行 `wsl --update` 更新到最新版）、x86_64 處理器。只支援 WSL，不支援一般的 Linux 電腦。
 
 ## 安裝
 
+### 桌面版
+
+從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost-setup.exe`，安裝後按「建立環境」。更新、備份、還原、壓縮與清理 Docker 也在裡面，見 [桌面版](docs/spec/12-desktop.md)。
+
+安裝程式沒有數位簽章，Windows SmartScreen 會顯示警告；按「其他資訊」再按「仍要執行」。
+
 ### 一鍵安裝
 
-從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost.cmd`，雙擊後依提示輸入。名稱與安裝位置都可以自己決定，不影響已有的 WSL。
+不想安裝程式時，從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost.cmd`，雙擊後依提示輸入。名稱與安裝位置都可以自己決定，不影響已有的 WSL。
 
 ### 手動安裝
 
@@ -89,6 +95,7 @@
 | `lib/` | 安裝到系統的指令：`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker`、`open`、`cf` |
 | `config/` | 安裝的設定檔 |
 | `windows/` | 在 Windows 執行的腳本與範例 |
+| `desktop/` | 桌面版 |
 | `tests/` | 安裝測試、單元測試、冒煙測試 |
 | `docs/` | 規格與 IDE 設定 |
 
@@ -102,7 +109,7 @@
 tests/run.sh
 ```
 
-單元測試不需要 Docker：`tests/test_tools.py`。Windows 腳本的測試在 Windows PowerShell 執行：`tests/test_windows.ps1`。檢查已安裝的環境用 `outpost status`。
+單元測試不需要 Docker：`tests/test_tools.py`。Windows 腳本的測試在 Windows PowerShell 執行：`tests/test_windows.ps1`。桌面版的測試見 [開發](docs/spec/12-desktop.md#開發)。檢查已安裝的環境用 `outpost status`。
 
 ## 授權
 

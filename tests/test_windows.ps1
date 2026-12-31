@@ -79,7 +79,6 @@ try {
         }
     }
 
-    # 以替身執行整個安裝，比對傳給 wsl.exe 的參數與結束時的訊息
     $flow = {
         param([hashtable]$Case)
         $script:calls = @()
@@ -87,6 +86,8 @@ try {
         function Get-WslProblem { }
         function Get-DistroKeys { $script:distros }
         function Install-Font { $script:calls += 'font' }
+        function Register-Environment($Key) { $script:registered = $Key.GetValue('DistributionName') }
+        $script:registered = ''
         $script:answers = [Collections.Queue]@('dev', $Case.Location, $Case.Backup, $Case.Font)
         function Read-Host { $script:answers.Dequeue() }
         function wsl.exe {
@@ -110,7 +111,7 @@ try {
         "^-d dev --cd ~ --exec bash -c git clone --quiet '\S+' ~/\.local/share/outpost$", 'outpost update$',
         "wslpath -u $([regex]::Escape($file))$", '^-d dev --exec /usr/local/bin/outpost import /mnt/x/file$', '^font$', '^--terminate dev$', 'smoke\.sh$'
     $matched = @(0..($expected.Count - 1) | Where-Object { $script:calls[$_] -match $expected[$_] }).Count
-    Check '安裝：依序執行，參數正確' ($script:message -eq '' -and $script:calls.Count -eq $expected.Count -and $matched -eq $expected.Count)
+    Check '安裝：依序執行，參數正確' ($script:message -eq '' -and $script:registered -eq 'dev' -and $script:calls.Count -eq $expected.Count -and $matched -eq $expected.Count)
 
     & $flow @{ Location = ''; Backup = ''; Font = '' }
     Check '安裝：不指定選填項目' ($script:message -eq '' -and $script:calls[0] -match '--no-launch$' -and -not ($script:calls -match 'import|font'))
@@ -139,7 +140,13 @@ try {
     & $flow @{ Location = ''; Backup = ''; Font = ''; Fail = 'smoke' }
     Check '安裝：檢查沒有通過時不回報完成' ($script:message -match '檢查沒有通過')
 
-    # compact.ps1：取消時不執行，確認後依硬碟類型執行
+    & {
+        $env:LOCALAPPDATA, $saved = "$temporary\local", $env:LOCALAPPDATA
+        try { Register-Environment ([pscustomobject]@{ PSChildName = '{id}' }) } finally { $env:LOCALAPPDATA = $saved }
+        Check '登記環境供桌面版使用' ([IO.File]::ReadAllText("$temporary\local\outpost\environments\{id}.json") -eq '{}')
+    }
+
+    # compact.ps1 使用的替身
     $script:calls = @()
     function Get-ChildItem { $key = New-Object psobject; $key | Add-Member ScriptMethod GetValue { param($n, $d) @{ DistributionName = 'test'; BasePath = $temporary; Flags = 15; VhdFileName = 'ext4.vhdx' }[$n] } -PassThru
         New-Key @{ DistributionName = 'wsl1'; BasePath = $temporary; Flags = 7 }
@@ -173,3 +180,5 @@ try {
 
 if ($script:failed) { Write-Host "$($script:failed) 項失敗" -ForegroundColor Red; exit 1 }
 Write-Host '全部通過'
+# 替身會留下非 0 的 $LASTEXITCODE，GitHub Actions 依它判斷結果
+exit 0

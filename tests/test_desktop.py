@@ -1,0 +1,1376 @@
+#!/usr/bin/env python3
+"""桌面版介面的測試：用假的後端在 Chromium 操作，不會碰到 WSL。先在 desktop/ 執行 npm run build。
+
+需要 playwright；環境變數 SHOTS 指定資料夾時，另外存下各畫面的截圖。
+"""
+import functools
+import http.server
+import json
+import os
+import re
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+DIST = Path(__file__).resolve().parent.parent / "desktop" / "dist"
+GB = 1024**3
+TOOLS = ["base", "cli", "git", "python", "node", "java", "db", "sync", "fonts", "shell", "monitor", "docker"]
+
+# 假的後端：replies 是各命令的回應，值為 {"fault": ...} 時失敗，{"hang": true} 時沒有回應，{"wait": true} 時由 answer() 回應；calls 記錄收到的呼叫
+BACKEND = """
+window.calls = []; window.handlers = {}; window.replies = %s;
+window.__TAURI_INTERNALS__ = {
+  transformCallback: f => { const id = Math.random(); window.handlers[id] = f; return id; },
+  invoke: async (command, args = {}) => {
+    if (command === 'plugin:event|listen') { window.handlers[args.event] = window.handlers[args.handler]; return 1; }
+    window.calls.push([command, args]);
+    const reply = window.replies[command];
+    if (reply?.fault) throw reply.fault;
+    if (reply?.hang) return new Promise(() => {});
+    if (reply?.wait) return new Promise((resolve, reject) => (window.waiting ??= []).push({ resolve, reject }));
+    return structuredClone(reply ?? null);
+  },
+};
+window.send = (event, payload) => window.handlers[event]({ payload });
+"""
+
+
+def environment(name="outpost", **values):
+    return {"name": name, "running": True, "size": 12 * GB, "version": "v1.0.0", "lastBackup": None, "partial": None, **values}
+
+
+def job(**values):
+    steps = ["setup", "user", "download", *TOOLS, "restart"]
+    return {"kind": "create", "name": "dev", "steps": steps, "index": 0, "state": "working", "started": 0, "finished": None,
+            "error": None, "warnings": [], "created": False, "log": "1-create-dev.log", **values}
+
+
+STATUS = {
+    "version": "v1.0.0",
+    "steps": {t: {"state": "missing" if t == "docker" else "complete", "selected": t != "docker",
+                  "versions": [["git", ["2.53.0"]], ["gh", []]] if t == "git" else []} for t in TOOLS},
+    "backup": {"include": ["~/.gitconfig", "~/scripts"], "exclude": ["node_modules", "target"]},
+}
+REPLIES = {
+    "overview": {"wsl": "ok", "names": ["Ubuntu", "outpost"], "environments": [environment()]},
+    "latest": "v1.1.0", "installer": "v1.1.0", "job": None, "details": STATUS, "disk": {"size": 12 * GB, "used": 9 * GB, "sparse": False}, "backup": [], "backup_folder": "C:\\\\Backups",
+    "check_location": True, "check_update": {"current": "v1.0.0", "latest": "v1.1.0", "steps": ["node", "docker"]},
+    "restore": {"new": 1, "replace": 1, "skip": 1, "kept": "~/.local/state/outpost/replaced-x"},
+    "preview": {"id": "plan-1", "new": ["scripts/a"], "replace": [".gitconfig"], "skip": ["scripts/b"]},
+    "list_logs": [{"id": "2-update-outpost.log", "kind": "update", "name": "outpost", "at": 0, "state": "failed"},
+                  {"id": "1-backup-outpost.log", "kind": "backup", "name": "outpost", "at": 0, "state": "done"}],
+    "about": {"version": "v1.0.0", "web": True},
+    "docker_list": {"server": "Ubuntu 26.04 LTS", "items": [
+        *({"key": f"volume:{n:064x}", "kind": "volume", "name": f"{n:012x}", "created": "2026-01-02", "size": (60 - n) * GB // 4} for n in range(1, 40)),
+        {"key": "cache", "kind": "cache", "name": "建置快取", "created": "", "size": 3 * GB},
+        {"key": "image:mongo:7,mongo:7.0.4@sha256:1", "kind": "image", "name": "mongo:7, mongo:7.0.4", "created": "2023-12-20", "size": GB},
+        {"key": "image:registry@sha256:2", "kind": "image", "name": "registry.example.com/team/a-service-with-a-long-name:2026.01.02-build.1234",
+         "created": "2025-12-20", "size": GB // 2},
+        {"key": "image:sha256:3@sha256:3", "kind": "untagged", "name": "65ad406b90f2", "created": "2025-09-16", "size": GB // 2},
+        {"key": "image:sha256:4@sha256:4", "kind": "untagged", "name": "75ad406b90f2", "created": "2025-09-15", "size": GB // 4},
+    ]},
+    "docker_clean": {"removed": 3, "failed": 0, "freed": 4 * GB},
+    "read_log": ["10:00:00  == node", "10:00:01  curl: (28) timed out", "10:00:02  end"],
+}
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        # 有些 Chromium 會自動要求網站圖示，桌面版沒有這個檔案
+        if self.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+        else:
+            super().do_GET()
+
+
+class DesktopTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(DIST)))
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def open(self, locale="zh-TW", size=(1040, 720), scheme="light", **replies):
+        context = self.browser.new_context(locale=locale, color_scheme=scheme, viewport={"width": size[0], "height": size[1]},
+                                           permissions=["clipboard-read", "clipboard-write"])
+        context.set_default_timeout(5000)
+        self.addCleanup(context.close)
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        page.add_init_script(BACKEND % json.dumps({**REPLIES, **replies}))
+        page.goto(f"http://127.0.0.1:{self.server.server_port}/")
+        page.wait_for_selector("h1")
+        page.wait_for_selector("[aria-busy=true].empty", state="detached")
+        return page
+
+    def click(self, page, action):
+        page.locator(f'[data-action="{action}"] button').first.click()
+
+    def fill(self, page, **fields):
+        for name, value in fields.items():
+            page.locator(f"#{name} input").first.fill(value)
+
+    def calls(self, page, command):
+        return [args for name, args in page.evaluate("window.calls") if name == command]
+
+    def title(self, page):
+        return page.locator("h1").inner_text()
+
+    def answer(self, page, index, value, how="resolve"):
+        """回應第 index 個還沒有結果的呼叫。"""
+        page.wait_for_function("i => window.waiting?.length > i", arg=index)
+        page.evaluate("async ([i, value, how]) => { window.waiting[i][how](value); await new Promise(r => setTimeout(r)); }", [index, value, how])
+
+    def create(self, page):
+        self.click(page, "create")
+        self.fill(page, account="dev", password="right", repeat="right")
+
+    def test_home_shows_environment_and_update(self):
+        page = self.open()
+        expect(page.locator(".facts")).to_contain_text("12 GB")
+        expect(page.locator('[data-action="update"]')).to_contain_text("v1.1.0")
+        self.click(page, "terminal")
+        self.assertEqual(self.calls(page, "terminal"), [{"name": "outpost"}])
+
+    def test_home_without_wsl_or_environment(self):
+        for overview, text in (({"wsl": "missing"}, "wsl --install"), ({"wsl": "old"}, "wsl --update"), ({}, "建立環境")):
+            with self.subTest(overview):
+                page = self.open(overview={"wsl": "ok", "names": [], "environments": [], **overview})
+                expect(page.locator("main")).to_contain_text(text)
+
+    def test_create_checks_each_page_before_moving_on(self):
+        page = self.open()
+        self.click(page, "create")
+        self.assertEqual(page.locator("#name input").input_value(), "outpost-2")
+        self.assertTrue(page.locator('[data-action="page:tools"] button').is_disabled())
+        cases = [({"name": "a b"}, "name"), ({"name": "UBUNTU"}, "name"), ({"name": "dev"}, "account"), ({"account": "Dev"}, "account"),
+                 ({"account": "dev"}, "password"), ({"password": "a", "repeat": "b"}, "repeat")]
+        for fields, wrong in cases:
+            with self.subTest(fields):
+                self.fill(page, **fields)
+                self.click(page, "next")
+                expect(page.locator(f"#{wrong}")).to_have_attribute("error", re.compile("."))
+        self.fill(page, repeat="a")
+        self.click(page, "next")
+        page.locator("#tools").get_by_text("Docker").click()
+        self.click(page, "next")
+        self.fill(page, archive="D:\\x.age", gitEmail="wrong")
+        self.click(page, "next")
+        expect(page.locator("#archivePassword")).to_have_attribute("error", re.compile("."))
+        self.fill(page, archivePassword="secret", gitEmail="a@example.com")
+        self.click(page, "next")
+        expect(page.locator("main")).to_contain_text("a@example.com")
+        self.assertNotIn("secret", page.locator("main").inner_text())
+        self.click(page, "install")
+        page.wait_for_function("window.calls.some(c => c[0] === 'start')")
+        request = self.calls(page, "start")[0]["request"]
+        self.assertEqual((request["name"], request["password"], request["archivePassword"]), ("dev", "a", "secret"))
+        self.assertEqual(request["plan"]["tools"], [t for t in TOOLS if t != "docker"])
+
+    def review(self, page, **extras):
+        """填好基本設定與選填項目，走到確認頁"""
+        self.create(page)
+        self.click(page, "next")
+        self.click(page, "next")
+        self.fill(page, **extras)
+        self.click(page, "next")
+        page.wait_for_selector(".work.review")
+
+    def test_changes_must_be_confirmed_again(self):
+        page = self.open()
+        self.review(page, archive="D:\\x.age", archivePassword="secret")
+        self.click(page, "prev")
+        self.fill(page, archive="", archivePassword="")
+        self.click(page, "prev")
+        page.wait_for_selector("#tools")
+        self.assertTrue(page.locator('[data-action="page:review"] button').is_disabled())
+        self.click(page, "page:extras")
+        self.click(page, "next")
+        self.click(page, "install")
+        page.wait_for_function("window.calls.some(c => c[0] === 'start')")
+        request = self.calls(page, "start")[0]["request"]
+        self.assertEqual((request["plan"]["archive"], request["archivePassword"]), ("", ""))
+
+    def test_picked_file_must_be_confirmed_again(self):
+        page = self.open(pick="D:\\y.age")
+        self.review(page, archive="D:\\x.age", archivePassword="secret")
+        self.click(page, "prev")
+        self.click(page, "pick:archive:file")
+        expect(page.locator("#archive input")).to_have_value("D:\\y.age")
+        self.assertTrue(page.locator('[data-action="page:review"] button').is_disabled())
+
+    def inert(self, page):
+        return page.locator(".scroller").evaluate("e => e.inert")
+
+    def test_location_cannot_change_while_it_is_checked(self):
+        page = self.open(check_location={"wait": True})
+        self.create(page)
+        self.fill(page, location="D:\\ok")
+        self.click(page, "next")
+        page.wait_for_function("window.waiting?.length")
+        self.assertTrue(self.inert(page))
+        self.answer(page, 0, False)
+        expect(page.locator("#location")).to_have_attribute("error", re.compile("."))
+        self.assertFalse(self.inert(page))
+
+    def test_reserved_account_names(self):
+        page = self.open()
+        self.create(page)
+        for account in ("root", "backup", "sudo"):
+            with self.subTest(account):
+                self.fill(page, account=account)
+                self.click(page, "next")
+                expect(page.locator("#account")).to_have_attribute("error", re.compile("保留"))
+
+    def test_account_can_be_replaced_before_it_is_created(self):
+        page = self.start()
+        self.send(page, index=1, state="failed", error="account:docker", finished=5000)
+        expect(page.locator("#jobActions")).not_to_contain_text("重試")
+        partial = {"kind": "create", "step": "user", "log": "1-create-dev.log", "plan": {"account": "docker", "archive": ""}}
+        page.evaluate("overview => { window.replies.overview = overview }", {
+            "wsl": "ok", "names": ["outpost", "dev"], "environments": [environment(), environment("dev", partial=partial)]})
+        self.click(page, "leave")
+        expect(page.locator("#account input")).to_have_value("docker")
+        self.fill(page, account="root", password="right")
+        self.click(page, "resume")
+        expect(page.locator("#account")).to_have_attribute("error", re.compile("保留"))
+        self.fill(page, account="dev")
+        self.click(page, "resume")
+        page.wait_for_function("window.calls.some(c => c[0] === 'resume')")
+        self.assertEqual(self.calls(page, "resume"), [{"name": "dev", "password": "right", "archivePassword": "", "account": "dev"}])
+
+    def test_partly_restored_backup_is_reported(self):
+        page = self.start()
+        self.send(page, index=15, state="done", warnings=["partial"], finished=5000)
+        expect(page.locator("#headline")).to_contain_text("部分項目沒有還原")
+        # 繼續之前寫入的原因也在同一份日誌裡
+        page.evaluate("window.replies.list_logs = [{ id: '1-create-dev.log', kind: 'create', name: 'dev', at: 0, state: 'done' }]")
+        page.evaluate("window.replies.read_log = ['10:00:00    略過 ~/x：現有的項目是目錄']")
+        self.click(page, "showLog")
+        expect(page.locator("curio-terminal")).to_contain_text("現有的項目是目錄")
+        self.assertEqual(self.calls(page, "read_log")[-1], {"id": "1-create-dev.log"})
+
+    def test_restored_backup_needs_no_password_to_continue(self):
+        partial = {"kind": "create", "step": "extras", "log": "1-create-dev.log", "plan": {"archive": "D:\\x.age"}, "restored": True}
+        page = self.open(overview={"wsl": "ok", "names": ["dev"], "environments": [environment("dev", partial=partial)]})
+        expect(page.locator("#password")).to_be_visible()
+        expect(page.locator("#archivePassword")).to_have_count(0)
+
+    def test_stopping_explains_whether_the_environment_is_kept(self):
+        for created, before, after in ((False, "從頭開始", "請重新開始"), (True, "已完成的步驟會保留", "")):
+            with self.subTest(created=created):
+                page = self.start()
+                self.send(page, created=created)
+                self.click(page, "askStop")
+                expect(page.locator("#dialog")).to_contain_text(before)
+                self.click(page, "stopNow")
+                expect(page.locator("h1")).to_have_text("開發環境")
+                expect(page.locator("#message")).to_have_text(re.compile(after) if after else "")
+
+    def test_environment_created_while_stopping_is_not_reported_as_lost(self):
+        page = self.start(stop={"wait": True})
+        self.click(page, "askStop")
+        self.click(page, "stopNow")
+        page.wait_for_function("window.waiting?.length")
+        self.send(page, created=True, state="stopped", finished=1)
+        self.answer(page, 0, None)
+        expect(page.locator("h1")).to_have_text("開發環境")
+        expect(page.locator("#message")).to_have_text("")
+
+    def test_bad_location_is_rejected(self):
+        page = self.open(check_location=False)
+        self.create(page)
+        self.fill(page, location="C:\\Windows")
+        self.click(page, "next")
+        expect(page.locator("#location")).to_have_attribute("error", re.compile("."))
+
+    def start(self, **replies):
+        page = self.open(**replies)
+        self.create(page)
+        for _ in range(3):
+            self.click(page, "next")
+        page.evaluate("job => { window.replies.job = job }", job())
+        self.click(page, "install")
+        page.wait_for_selector(".timeline")
+        return page
+
+    def send(self, page, **values):
+        page.evaluate("job => window.send('job', job)", job(**values))
+
+    def test_progress_failure_and_retry(self):
+        page = self.start()
+        self.send(page, index=8)
+        expect(page.locator("#headline")).to_contain_text("Java")
+        self.click(page, "toggleLog")
+        page.evaluate("window.send('line', { log: '1-create-dev.log', line: '10:00:00  hello' })")
+        expect(page.locator("curio-logs")).to_contain_text("hello")
+        self.send(page, index=8, state="failed", error="curl: (28) timed out", finished=5000)
+        expect(page.locator("#headline")).to_contain_text("curl: (28) timed out")
+        self.click(page, "retry")
+        self.assertEqual(len(self.calls(page, "retry")), 1)
+        self.send(page, index=8, state="failed", error="incomplete:java, docker", finished=5000)
+        expect(page.locator("#headline")).to_contain_text("Java, Docker")
+        self.send(page, index=15, state="done", warnings=["ssh"], finished=5000)
+        expect(page.locator("#headline")).to_contain_text("import-ssh")
+        self.click(page, "leave")
+        expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_closing_window_explains_what_happens(self):
+        page = self.start()
+        page.evaluate("window.send('closing', 'job')")
+        expect(page.locator("#dialog")).to_contain_text("從頭開始")
+        self.send(page, index=8)
+        expect(page.locator("#dialog")).to_contain_text("「Java」重新執行")
+        self.click(page, "dismiss")
+        self.assertEqual(self.calls(page, "stop"), [])
+        page.evaluate("window.send('closing', 'job')")
+        self.click(page, "stopClose")
+        page.wait_for_function("window.calls.some(c => c[0] === 'quit')")
+        page.evaluate("window.send('closing', 'compact')")
+        expect(page.locator("#dialog")).to_contain_text("現在不能關閉")
+
+    def test_content_follows_window_size(self):
+        page = self.start()
+        self.click(page, "toggleLog")
+        for width, height in ((1040, 720), (1920, 1080), (800, 600)):
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": height})
+                panel = page.locator(".panel").bounding_box()
+                logs = page.locator("curio-logs").bounding_box()
+                self.assertLessEqual(panel["x"], 48)
+                self.assertLessEqual(height - panel["y"] - panel["height"], 36)
+                self.assertGreater(logs["height"], height * 0.2)
+                self.assertFalse(page.evaluate("(e => e.scrollHeight > e.clientHeight + 1)(document.querySelector('.job .scroller'))"))
+
+    def test_dialog_closes_when_job_ends(self):
+        page = self.start()
+        self.click(page, "askStop")
+        self.send(page, index=15, state="done", finished=1)
+        expect(page.locator("#dialog")).not_to_be_visible()
+
+    def test_unfinished_environment_needs_password_to_continue(self):
+        partial = {"kind": "create", "step": "java", "log": "1-create-dev.log", "plan": {"archive": "D:\\x.age"}}
+        overview = {**REPLIES["overview"], "environments": [environment("dev", partial=partial)]}
+        page = self.open(overview=overview, resume={"fault": {"code": "password", "detail": ""}})
+        self.fill(page, password="wrong", archivePassword="secret")
+        self.click(page, "resume")
+        expect(page.locator("#password")).to_have_attribute("error", "密碼不正確。")
+        self.assertEqual(self.calls(page, "resume"), [{"name": "dev", "password": "wrong", "archivePassword": "secret", "account": ""}])
+
+    def test_buttons_line_up(self):
+        for view, buttons in (("home", ".facts curio-button"), ("details", ".toolRow curio-button")):
+            for width in (800, 1040, 1920):
+                for locale in ("zh-TW", "en-US"):
+                    with self.subTest(view=view, width=width, locale=locale):
+                        page = self.open(locale, (width, 800))
+                        if view != "home":
+                            self.click(page, view)
+                        page.wait_for_selector(buttons)
+                        boxes = page.evaluate("s => [...document.querySelectorAll(s)].map(e => { const b = e.shadowRoot.querySelector('button').getBoundingClientRect(), n = e.shadowRoot.querySelector('.n').getBoundingClientRect(); return [b.x, b.y, b.width, b.height, n.x + n.width / 2 - b.x - b.width / 2].map(Math.round) })", buttons)
+                        # 同寬、同高，內容置中
+                        self.assertEqual({(w, h, off) for _, _, w, h, off in boxes}, {(*boxes[0][2:4], 0)}, boxes)
+                        columns = {"home": 3 if width >= 1400 else 1, "details": 2 if width >= 1400 else 1}[view]
+                        self.assertEqual(len({x for x, *_ in boxes}), columns, boxes)
+                        self.assertEqual(len({y for _, y, *_ in boxes}), -(-len(boxes) // columns), boxes)
+
+    def test_details_mark_tools_that_need_attention(self):
+        steps = {"python": {"state": "complete", "selected": True, "versions": [["uv", ["0.13.15"]]]},
+                 "java": {"state": "missing", "selected": True, "versions": []},
+                 "docker": {"state": "missing", "selected": False, "versions": []},
+                 "git": {"state": "complete", "selected": True, "versions": [["git", ["2.53.0"]], ["gh", []]]}}
+        page = self.open(details={**REPLIES["details"], "steps": steps})
+        self.click(page, "details")
+        for tool, cls, text, action in (("python", "good", "uv 0.13.15", "檢查並修復"), ("java", "alert", "沒有裝完整", "補齊"),
+                                        ("docker", "", "沒有安裝", "補裝"), ("git", "alert", "git 2.53.0、gh 版本不明", "檢查並修復")):
+            row = page.locator(".toolRow").filter(has=page.locator(f'[data-action="tool:{tool}"]'))
+            self.assertEqual(row.get_attribute("class").split()[1:], [cls] if cls else [])
+            expect(row.locator("span").first).to_have_text(text)
+            expect(row.locator("curio-button")).to_have_attribute("label", action)
+
+    def test_only_newer_versions_are_offered(self):
+        for local, remote, offered in (("v1.9.0", "v1.10.0", True), ("v1.10.0", "v1.9.0", False), ("v1.10.0", "v1.10.0", False), ("v1.10.0", None, False)):
+            with self.subTest(local=local, remote=remote):
+                overview = {**REPLIES["overview"], "environments": [environment(version=local)]}
+                page = self.open(overview=overview, about={"version": local, "web": True}, latest=remote, installer=remote, check_update={"current": local, "latest": remote or local, "steps": []})
+                expect(page.locator('[data-action="update"]')).to_have_count(int(offered))
+                expect(page.locator(".facts .ok")).to_have_text([] if offered else ["已是最新版本" if remote else ""])
+                self.click(page, "settings")
+                expect(page.locator(".about small")).to_have_text([f"有新版 {remote}"] if offered else [])
+                expect(page.locator(".about curio-button")).to_have_attribute("label", "下載新版" if offered else "開啟專案網頁")
+                page.locator(".about curio-button button").click()
+                self.assertEqual(self.calls(page, "open_web"), [{"version": remote if offered else None}])
+
+    def test_prerelease_and_unknown_tags(self):
+        for local, remote, shown, offered in (("v1.0.0-rc1", "v1.0.0", "v1.0.0-rc1", True), ("test", "v1.0.0", "不明", True),
+                                              ("v1.1.0-rc1", "v1.0.0", "v1.1.0-rc1", False)):
+            with self.subTest(local):
+                page = self.open(overview={**REPLIES["overview"], "environments": [environment(version=local)]}, latest=remote,
+                                 check_update={"current": local, "latest": remote, "steps": []})
+                expect(page.locator(".facts b").first).to_have_text(shown)
+                expect(page.locator(".facts .ok")).to_have_count(0 if offered else 1)
+                if offered:
+                    self.click(page, "update")
+                    expect(page.locator(".jump")).to_contain_text(shown)
+                    expect(page.locator('[data-action="startUpdate"]')).to_have_count(1)
+
+    def test_update_installs_the_confirmed_version(self):
+        page = self.open()
+        self.click(page, "update")
+        self.fill(page, password="right")
+        page.evaluate("job => { window.replies.job = job }", job(kind="update", name="outpost"))
+        self.click(page, "startUpdate")
+        page.wait_for_selector(".timeline")
+        self.assertEqual(self.calls(page, "start")[0]["request"]["plan"], {"version": "v1.1.0"})
+        self.send(page, kind="update", name="outpost", state="failed", error="changed:v1.1.0", finished=5000)
+        expect(page.locator("#headline")).to_contain_text("沒有安裝任何東西")
+        expect(page.locator('[data-action="retry"]')).to_have_count(0)
+        page.evaluate("window.replies.check_update = { current: 'v1.0.0', latest: 'v1.2.0', steps: [] }")
+        self.click(page, "reconfirm")
+        expect(page.locator(".jump")).to_contain_text("v1.2.0")
+        self.assertEqual(len(self.calls(page, "stop")), 1)
+
+    def test_late_answer_does_not_replace_the_confirmed_version(self):
+        page = self.open(check_update={"wait": True})
+        self.click(page, "update")
+        self.click(page, "home")
+        self.click(page, "update")
+        self.answer(page, 1, {"current": "v1.0.0", "latest": "v1.1.0", "steps": []})
+        self.answer(page, 0, {"current": "v1.0.0", "latest": "v1.2.0", "steps": []})
+        expect(page.locator(".jump")).to_contain_text("v1.1.0")
+        self.fill(page, password="right")
+        self.click(page, "startUpdate")
+        page.wait_for_function("window.calls.some(c => c[0] === 'start')")
+        self.assertEqual(self.calls(page, "start")[0]["request"]["plan"], {"version": "v1.1.0"})
+
+    def test_late_answer_of_another_environment_is_ignored(self):
+        other = {**STATUS, "backup": {"include": ["~/other"], "exclude": []}}
+        page = self.open(details={"wait": True}, overview={**REPLIES["overview"], "environments": [environment(), environment("dev")]})
+        self.click(page, "backup")
+        self.click(page, "home")
+        self.click(page, "env:dev")
+        self.click(page, "backup")
+        self.answer(page, 1, STATUS)
+        self.answer(page, 0, other)
+        self.fill(page, encrypt="right", again="right")
+        self.click(page, "startBackup")
+        page.wait_for_function("window.calls.some(c => c[0] === 'backup')")
+        sent = self.calls(page, "backup")[0]
+        self.assertEqual(sent["name"], "dev")
+        self.assertIn("~/scripts", sent["options"])
+        self.assertNotIn("~/other", sent["options"])
+
+    def test_returning_while_loading_reads_again(self):
+        busy = "main [aria-busy=true]"
+        for command, action in (("check_update", "update"), ("details", "details"), ("details", "backup"), ("disk", "compact"), ("docker_list", "docker")):
+            for aside in ("settings", "logs"):
+                with self.subTest(action=action, aside=aside):
+                    page = self.open(**{command: {"wait": True}})
+                    self.click(page, action)
+                    self.click(page, aside)
+                    self.answer(page, 0, {"code": "failed", "detail": "late"}, "reject")
+                    self.click(page, "return")
+                    expect(page.locator(busy)).to_have_count(1)
+                    self.answer(page, 1, REPLIES[command])
+                    expect(page.locator(busy)).to_have_count(0)
+                    self.assertEqual(len(self.calls(page, command)), 2)
+        page = self.open(check_update={"wait": True})
+        self.click(page, "update")
+        self.click(page, "settings")
+        self.click(page, "return")
+        self.answer(page, 1, {"code": "failed", "detail": "timed out"}, "reject")
+        expect(page.locator(".overview")).to_have_count(1)
+
+    def test_installer_must_exist_before_download_is_offered(self):
+        page = self.open(installer=None)
+        self.click(page, "settings")
+        expect(page.locator(".about curio-button")).to_have_attribute("label", "開啟專案網頁")
+        expect(page.locator(".about small")).to_have_count(0)
+
+    def test_update_page_does_not_offer_older_version(self):
+        page = self.open(check_update={"current": "v1.10.0", "latest": "v1.9.0", "steps": []})
+        self.click(page, "update")
+        expect(page.locator("main")).to_contain_text("v1.10.0")
+        expect(page.locator('[data-action="startUpdate"]')).to_have_count(0)
+
+    def test_settings_follow_late_version_check(self):
+        page = self.open()
+        page.evaluate("""() => { const real = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (c, a) =>
+            c === 'installer' ? new Promise(done => { window.answer = done }) : real(c, a) }""")
+        self.click(page, "settings")
+        page.wait_for_function("!!window.answer")
+        button = page.locator(".about curio-button")
+        button.locator("button").click()
+        page.evaluate("window.answer('v1.1.0')")
+        expect(button).to_have_attribute("label", "下載新版")
+        button.locator("button").click()
+        self.assertEqual(self.calls(page, "open_web"), [{"version": None}, {"version": "v1.1.0"}])
+
+    def test_settings_without_web_page(self):
+        page = self.open(about={"version": "v1.0.0", "web": False})
+        self.click(page, "settings")
+        expect(page.locator(".about")).to_contain_text("有新版 v1.1.0")
+        expect(page.locator(".about curio-button")).to_have_count(0)
+
+    def test_repair_explains_and_runs_one_step(self):
+        page = self.open()
+        self.click(page, "details")
+        self.click(page, "tool:python")
+        expect(page.locator("#dialog")).to_contain_text("補上缺少或版本不符的項目")
+        self.click(page, "dismiss")
+        self.assertEqual(self.calls(page, "start"), [])
+        self.click(page, "tool:python")
+        self.fill(page, password="right")
+        self.click(page, "startTool:python")
+        page.wait_for_function("window.calls.some(c => c[0] === 'start')")
+        self.assertEqual(self.calls(page, "start")[0]["request"]["plan"], {"tools": ["python"]})
+
+    def test_tool_count_follows_selection(self):
+        for locale, texts in (("zh-TW", ("必裝 5 項，已選 7／7 項", "必裝 5 項，已選 6／7 項", "必裝 5 項，已選 0／7 項")),
+                              ("en-US", ("5 required, 7 of 7 selected", "5 required, 6 of 7 selected", "5 required, 0 of 7 selected"))):
+            page = self.open(locale)
+            self.create(page)
+            self.click(page, "next")
+            note = page.locator('[data-action="page:tools"] .note')
+            boxes = page.locator("#tools label")
+            for remaining, text in zip((0, 1, 7), texts):
+                for i in range({0: 0, 1: 1, 7: 7}[remaining]):
+                    if boxes.nth(i).get_attribute("data-on") == "true":
+                        boxes.nth(i).click()
+                expect(note).to_have_text(text)
+
+    def test_failure_summary_can_be_copied(self):
+        page = self.start()
+        page.evaluate("for (let i = 0; i < 30; i++) window.send('line', { log: '1-create-dev.log', line: `10:00:00  line ${i}` })")
+        for error, reason in (("curl: (28) timed out", "curl: (28) timed out"), ("incomplete:java", "這些工具沒有裝完整：Java。"),
+                              ("reboot:", "Windows 還沒有完全啟用 WSL"), ("duplicate:", "已經有同名的 WSL"),
+                              ("account:root", "「root」是系統保留的帳號名稱"), ("", "這一步沒有完成")):
+            with self.subTest(error):
+                self.send(page, index=8)
+                self.send(page, index=8, state="failed", error=error, finished=5000)
+                self.click(page, "copyError")
+                expect(page.locator("#message")).to_contain_text("帳號與路徑")
+                text = page.evaluate("navigator.clipboard.readText()").splitlines()
+                self.assertEqual(text[:2], ["outpost v1.0.0", "「Java」失敗"])
+                self.assertIn(reason, text[2])
+                self.assertEqual((text[4], text[-1], len(text)), ("10:00:00  line 10", "10:00:00  line 29", 24))
+
+    def test_long_path_can_be_read_in_full(self):
+        page = self.open()
+        self.click(page, "backup")
+        expect(page.locator("#destination")).to_have_attribute("title", re.compile(r"^C:.*\.tar\.gz\.age$"))
+        self.fill(page, destination="D:\\a\\b.age")
+        expect(page.locator("#destination")).to_have_attribute("title", "D:\\a\\b.age")
+
+    def test_tool_and_update_ask_for_password(self):
+        page = self.open()
+        self.click(page, "details")
+        expect(page.locator(".toolRow").last).to_contain_text("沒有安裝")
+        expect(page.locator(".toolRow").nth(2)).to_contain_text("gh 版本不明")
+        self.click(page, "tool:docker")
+        self.fill(page, password="right")
+        page.keyboard.press("Enter")
+        page.wait_for_function("window.calls.some(c => c[0] === 'start')")
+        request = self.calls(page, "start")[0]["request"]
+        self.assertEqual((request["kind"], request["plan"], request["password"]), ("tool", {"tools": ["docker"]}, "right"))
+        page = self.open()
+        self.click(page, "update")
+        expect(page.locator("main")).to_contain_text("Node.js")
+        self.click(page, "startUpdate")
+        expect(page.locator("#password")).to_have_attribute("error", re.compile("."))
+
+    def test_backup_sends_selected_folders(self):
+        page = self.open()
+        self.click(page, "backup")
+        self.click(page, "addDir")
+        self.fill(page, dir="~/../x")
+        self.click(page, "add")
+        expect(page.locator("#dir")).to_have_attribute("error", re.compile("."))
+        self.fill(page, dir="~/notes")
+        self.click(page, "add")
+        page.locator("#source").get_by_text("~/.gitconfig").click()
+        page.locator("#keys").get_by_text("~/.ssh").click()
+        self.fill(page, encrypt="a", again="a")
+        self.click(page, "startBackup")
+        expect(page.locator("main")).to_contain_text("已建立加密備份")
+        call = self.calls(page, "backup")[0]
+        self.assertEqual(call["options"], ["--include", "", "--include", "~/scripts", "--include", "~/notes", "--exclude", "", "--exclude",
+                                           "node_modules", "--exclude", "target", "--with-ssh"])
+        self.assertRegex(call["target"], r"^C:\\+Backups\\outpost-\d{8}-\d{6}\.tar\.gz\.age$")
+
+    def test_closing_a_dialog_forgets_the_password(self):
+        page = self.open()
+        self.click(page, "details")
+        self.click(page, "tool:node")
+        self.fill(page, password="right")
+        page.keyboard.press("Escape")
+        expect(page.locator("#dialog")).not_to_be_visible()
+        expect(page.locator("#dialog > *")).to_have_count(0)
+        self.click(page, "tool:java")
+        self.click(page, "startTool:java")
+        expect(page.locator("#password")).to_have_attribute("error", re.compile("."))
+        self.assertEqual(self.calls(page, "start"), [])
+
+    def test_closed_dialogs_keep_nothing(self):
+        for finish in ("dismiss", "startTool:node"):
+            with self.subTest(finish):
+                page = self.open()
+                self.click(page, "details")
+                self.click(page, "tool:node")
+                self.fill(page, password="right")
+                page.evaluate("job => { window.replies.job = job }", job(kind="tool", name="outpost", steps=["node", "check"]))
+                self.click(page, finish)
+                expect(page.locator("#dialog")).not_to_be_visible()
+                expect(page.locator("#dialog > *")).to_have_count(0)
+
+    def test_results_are_not_lost(self):
+        """等待結果時不能回首頁"""
+        def backup(page):
+            self.fill(page, encrypt="a", again="a")
+            self.click(page, "startBackup")
+
+        def restore(page):
+            page.locator("curio-tabs").get_by_text("還原").click()
+            self.fill(page, archive="D:\\x.age", decrypt="secret")
+            self.click(page, "preview")
+            page.wait_for_selector(".changes")
+            self.click(page, "restore")
+
+        def clean(page):
+            self.click(page, "askClean")
+            self.click(page, "goClean")
+
+        for view, command, run, reply, text in (
+            ("backup", "backup", backup, ["~/note"], "~/note"), ("backup", "restore", restore, REPLIES["restore"], "還原完成"),
+            ("docker", "docker_clean", clean, {"removed": 1, "failed": 2, "freed": GB}, "2 項沒有刪除"),
+        ):
+            with self.subTest(command):
+                page = self.open(**{command: {"wait": True}})
+                self.click(page, view)
+                page.wait_for_selector("footer")
+                run(page)
+                page.wait_for_function("window.waiting?.length")
+                title = self.title(page)
+                page.locator('.heading [data-action="home"] button').click()
+                expect(page.locator("#message")).to_contain_text("完成後會顯示結果")
+                self.assertEqual(self.title(page), title)
+                self.answer(page, 0, reply)
+                expect(page.locator("main")).to_contain_text(text)
+                page.locator('.heading [data-action="home"] button').click()
+                expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_errors_are_shown_after_returning_from_the_logs(self):
+        def leave_and_answer(page, index, fault, aside):
+            self.click(page, aside)
+            page.wait_for_selector('[data-action="return"]')
+            self.answer(page, index, fault, "reject")
+            page.evaluate("document.querySelector('#message').textContent = ''")
+            self.click(page, "return")
+
+        page = self.open(backup={"wait": True})
+        self.click(page, "backup")
+        self.fill(page, encrypt="a", again="a")
+        self.click(page, "startBackup")
+        leave_and_answer(page, 0, {"code": "exists", "detail": ""}, "logs")
+        expect(page.locator("#destination")).to_have_attribute("error", re.compile("已經存在"))
+        self.click(page, "startBackup")
+        leave_and_answer(page, 1, {"code": "failed", "detail": "加密失敗"}, "settings")
+        expect(page.locator("#message")).to_contain_text("加密失敗")
+
+        page = self.open(restore={"fault": {"code": "changed", "detail": ""}})
+        self.click(page, "backup")
+        page.locator("curio-tabs").get_by_text("還原").click()
+        self.fill(page, archive="D:\\x.age", decrypt="secret")
+        self.click(page, "preview")
+        page.wait_for_selector(".changes")
+        page.evaluate("window.replies.preview = { wait: true }")
+        self.click(page, "restore")
+        leave_and_answer(page, 0, {"code": "file", "detail": ""}, "settings")
+        expect(page.locator("#archive")).to_have_attribute("error", re.compile("無法讀取"))
+
+        page.evaluate("window.replies.preview = { id: 'plan-1', new: ['a'], replace: [], skip: [] }")
+        self.click(page, "preview")
+        page.wait_for_selector(".changes")
+        page.evaluate("window.replies.restore = { wait: true }")
+        self.click(page, "restore")
+        leave_and_answer(page, 1, {"code": "changed", "detail": ""}, "logs")
+        expect(page.locator("#message")).to_contain_text("重新確認")
+        expect(page.locator(".changes")).to_be_visible()
+
+    def test_second_preview_locks_the_form_even_when_it_starts_elsewhere(self):
+        for aside in ("logs", "settings"):
+            with self.subTest(aside):
+                page = self.open()
+                self.click(page, "backup")
+                page.locator("curio-tabs").get_by_text("還原").click()
+                self.fill(page, archive="D:\\a.age", decrypt="secret")
+                self.click(page, "preview")
+                page.wait_for_selector(".changes")
+                page.evaluate("window.replies.restore = window.replies.preview = { wait: true }")
+                self.click(page, "restore")
+                self.click(page, aside)
+                page.wait_for_selector('[data-action="return"]')
+                self.answer(page, 0, {"code": "changed", "detail": ""}, "reject")
+                page.wait_for_function("window.waiting.length === 2")
+                # 日誌與設定本身仍然可以操作
+                self.assertFalse(page.evaluate("[...document.querySelectorAll('.scroller, curio-tabs')].some(e => e.inert)"))
+                self.click(page, "return")
+                page.wait_for_selector("#archive")
+                self.assertTrue(self.inert(page))
+                self.assertTrue(page.locator("curio-tabs").evaluate("e => e.inert"))
+                self.answer(page, 1, {"id": "plan-2", "new": ["b"], "replace": [], "skip": []})
+                page.wait_for_selector(".changes")
+                self.assertFalse(self.inert(page))
+                self.click(page, "restore")
+                self.answer(page, 2, REPLIES["restore"])
+                expect(page.locator("main")).to_contain_text("還原完成")
+                self.assertEqual(self.calls(page, "restore")[-1], {"name": "outpost", "source": "D:\\a.age", "password": "secret", "plan": "plan-2"})
+
+    def test_long_result_can_be_read_from_the_top(self):
+        page = self.open(size=(800, 600), backup=[f"~/missing-{i}" for i in range(60)])
+        self.click(page, "backup")
+        self.fill(page, encrypt="a", again="a")
+        self.click(page, "startBackup")
+        page.wait_for_selector(".empty code")
+        top, bottom = page.evaluate("""() => { const box = document.querySelector('.empty'), all = [...box.children], r = box.getBoundingClientRect();
+          box.scrollTop = 0; const top = all[0].getBoundingClientRect().top - r.top;
+          box.scrollTop = box.scrollHeight; return [top, r.bottom - all.at(-1).getBoundingClientRect().bottom] }""")
+        self.assertGreaterEqual(top, 0)
+        self.assertGreaterEqual(bottom, 0)
+
+    def test_blank_passwords_are_treated_the_same_everywhere(self):
+        page = self.open()
+        self.click(page, "backup")
+        self.fill(page, encrypt="   ", again="   ")
+        self.click(page, "startBackup")
+        expect(page.locator("main")).to_contain_text("已建立加密備份")
+        self.click(page, "home")
+        self.click(page, "backup")
+        page.locator("curio-tabs").get_by_text("還原").click()
+        self.fill(page, archive="D:\\x.age", decrypt="   ")
+        self.click(page, "preview")
+        page.wait_for_selector(".changes")
+        self.assertEqual(self.calls(page, "preview")[0]["password"], "   ")
+
+    def test_backup_reports_what_was_left_out_and_where_it_went(self):
+        page = self.open(backup={"wait": True})
+        self.click(page, "backup")
+        self.fill(page, encrypt="a", again="a", destination="D:\\real.age")
+        self.click(page, "startBackup")
+        page.wait_for_function("window.waiting?.length")
+        self.assertTrue(self.inert(page))
+        # 離開再回來，仍然不能修改
+        self.click(page, "logs")
+        self.click(page, "return")
+        self.assertTrue(self.inert(page))
+        self.answer(page, 0, ["~/note", "~/<b>"])
+        expect(page.locator("main")).to_contain_text("D:\\real.age")
+        expect(page.locator("main")).to_contain_text("沒有備份")
+        expect(page.locator(".empty code").last).to_have_text("~/note~/<b>")
+        self.assertEqual(self.calls(page, "backup")[0]["target"], "D:\\real.age")
+
+    def test_exclude_names_may_contain_commas(self):
+        details = {**STATUS, "backup": {"include": ["~/scripts"], "exclude": ["a,b", "c、d"]}}
+        page = self.open(details=details)
+        self.click(page, "backup")
+        page.locator("summary").click()
+        page.locator("#exclude input").fill("e,f")
+        page.keyboard.press("Enter")
+        self.fill(page, encrypt="a", again="a")
+        self.click(page, "startBackup")
+        page.wait_for_function("window.calls.some(c => c[0] === 'backup')")
+        options = self.calls(page, "backup")[0]["options"]
+        self.assertEqual([v for k, v in zip(options, options[1:]) if k == "--exclude"], ["", "a,b", "c、d", "e", "f"])
+
+    def test_backup_to_existing_file(self):
+        page = self.open(backup={"fault": {"code": "exists", "detail": ""}})
+        self.click(page, "backup")
+        self.fill(page, encrypt="a", again="a")
+        self.click(page, "startBackup")
+        expect(page.locator("#destination")).to_have_attribute("error", re.compile("."))
+
+    def test_restore_previews_before_writing(self):
+        page = self.open()
+        self.click(page, "backup")
+        page.locator("curio-tabs").get_by_text("還原").click()
+        self.fill(page, archive="D:\\x.age", decrypt="secret")
+        self.click(page, "preview")
+        expect(page.locator(".changes")).to_contain_text("~/scripts/b")
+        self.assertEqual(self.calls(page, "restore"), [])
+        self.click(page, "restore")
+        expect(page.locator("main")).to_contain_text("還原完成")
+        self.assertEqual(self.calls(page, "restore"), [{"name": "outpost", "source": "D:\\x.age", "password": "secret", "plan": "plan-1"}])
+        expect(page.locator("main")).to_contain_text("~/.local/state/outpost/replaced-x")
+
+    def test_restore_tabs_wait_for_the_preview(self):
+        page = self.open(preview={"wait": True})
+        self.click(page, "backup")
+        page.locator("curio-tabs").get_by_text("還原").click()
+        self.fill(page, archive="D:\\x.age", decrypt="secret")
+        self.click(page, "preview")
+        page.wait_for_function("window.waiting?.length")
+        self.assertTrue(page.locator("curio-tabs").evaluate("e => e.inert"))
+        self.answer(page, 0, REPLIES["preview"])
+        self.click(page, "restore")
+        expect(page.locator("main")).to_contain_text("還原完成")
+        self.assertEqual(self.calls(page, "restore")[0]["password"], "secret")
+
+    def test_outdated_changes_cannot_be_confirmed(self):
+        for reply, message in (({"id": "plan-2", "new": [], "replace": [], "skip": []}, "都相同"), ({"fault": {"code": "failed", "detail": "x"}}, "沒有完成"),
+                               ({"fault": {"code": "file", "detail": ""}}, "")):
+            with self.subTest(reply):
+                page = self.open(restore={"fault": {"code": "changed", "detail": ""}})
+                self.click(page, "backup")
+                page.locator("curio-tabs").get_by_text("還原").click()
+                self.fill(page, archive="D:\\x.age", decrypt="secret")
+                self.click(page, "preview")
+                page.wait_for_selector(".changes")
+                page.evaluate("reply => { window.replies.preview = reply }", reply)
+                self.click(page, "restore")
+                page.wait_for_selector("#decrypt")
+                expect(page.locator("#message")).to_contain_text(message)
+                expect(page.locator(".changes")).to_have_count(0)
+                self.assertEqual(page.locator("#decrypt input").input_value(), "secret")
+
+    def test_restore_asks_again_when_files_changed(self):
+        page = self.open(restore={"fault": {"code": "changed", "detail": ""}})
+        self.click(page, "backup")
+        page.locator("curio-tabs").get_by_text("還原").click()
+        self.fill(page, archive="D:\\x.age", decrypt="secret")
+        self.click(page, "preview")
+        page.wait_for_selector(".changes")
+        page.evaluate("window.replies.preview = { id: 'plan-2', new: [], replace: ['scripts/a'], skip: [] }")
+        self.click(page, "restore")
+        expect(page.locator("#message")).to_contain_text("重新確認")
+        expect(page.locator(".changes .replace")).to_contain_text("~/scripts/a")
+        expect(page.locator("h1")).to_have_text("備份與還原")
+
+    def test_compact(self):
+        page = self.open()
+        self.click(page, "compact")
+        expect(page.locator("main")).to_contain_text("3 GB")
+        self.click(page, "goCompact")
+        expect(page.locator("h1")).to_have_text("開發環境")
+        self.assertEqual(self.calls(page, "compact"), [{"name": "outpost", "sparse": False}])
+
+    def test_sparse_disk_does_not_claim_to_stop_the_environment(self):
+        page = self.open(disk={"size": 12 * GB, "used": 9 * GB, "sparse": True}, compact={"wait": True})
+        self.click(page, "compact")
+        expect(page.locator("main")).to_contain_text("執行中的程式不受影響")
+        self.assertNotIn("停止", page.locator("main").inner_text())
+        self.click(page, "goCompact")
+        expect(page.locator("main")).to_contain_text("正在釋放空間")
+        self.answer(page, 0, None)
+        expect(page.locator("#message")).to_have_text("已釋放空間")
+        self.assertEqual(self.calls(page, "compact"), [{"name": "outpost", "sparse": True}])
+
+    def test_compact_explains_how_to_recover(self):
+        page = self.open(compact={"fault": {"code": "readonly", "detail": ""}})
+        self.click(page, "compact")
+        self.click(page, "goCompact")
+        expect(page.locator("#dialog")).to_contain_text("wsl --shutdown")
+        self.click(page, "dismiss")
+        expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_docker_summary_wraps_only_before_the_size(self):
+        # 說明文字每一行的內容
+        lines = """notes => notes.map(note => { const text = note.lastChild, rows = []; let bottom = 0;
+          for (let i = 0; i < text.length; i++) { const range = document.createRange(); range.setStart(text, i); range.setEnd(text, i + 1);
+            const box = range.getBoundingClientRect(); if (box.top >= bottom - 2) { rows.push(''); bottom = box.bottom } rows[rows.length - 1] += text.data[i] }
+          return rows.map(row => row.replaceAll('\\u00a0', ' ').trim()) })"""
+        items = [{"key": f"volume:{n}", "kind": "volume", "name": str(n), "created": "", "size": GB * 1.1} for n in range(134)]
+        for locale, first in (("zh-TW", "已選 134／134 項，"), ("en-US", "134 of 134 selected ·")):
+            with self.subTest(locale):
+                page = self.open(locale, (800, 600), docker_list={"server": None, "items": [*items, *REPLIES["docker_list"]["items"][-2:]]})
+                self.click(page, "docker")
+                self.click(page, "dockerKind:volume")
+                page.locator("#pickAll").check()
+                notes = page.locator(".rail .nav .note").evaluate_all(lines)
+                self.assertEqual([len(row) for row in notes], [1, 1, 1, 2], notes)
+                self.assertEqual(notes[3], [first, "147.4 GB"])
+
+    def test_docker_cleans_selected_items_after_confirmation(self):
+        page = self.open()
+        self.click(page, "docker")
+        # 刪除後不影響使用的類別先勾好，其他的不勾
+        expect(page.locator("#picked")).to_contain_text("3 項")
+        expect(page.locator("#pickAll")).to_be_checked()
+        page.locator(".picks li input").first.uncheck()
+        self.assertTrue(page.evaluate("document.querySelector('#pickAll').indeterminate"))
+        self.click(page, "dockerKind:volume")
+        expect(page.locator(".picks .warn")).to_contain_text("無法復原")
+        expect(page.locator(".picks li input:checked")).to_have_count(0)
+        page.locator("#pickAll").check()
+        expect(page.locator("#picked")).to_contain_text("41 項")
+        page.locator("#pickAll").uncheck()
+        page.locator(".picks li").nth(1).click()
+        # 側欄只算勾選的大小，合計和頁尾一致
+        expect(page.locator('[data-action="dockerKind:volume"] .note')).to_have_text("已選 1／39 項，14.5 GB")
+        expect(page.locator('[data-action="dockerKind:image"] .note')).to_have_text("2 項，1.5 GB")
+        expect(page.locator("#picked")).to_have_text("共選 3 項，約 17.8 GB")
+        self.click(page, "askClean")
+        expect(page.locator("#dialog")).to_contain_text("匿名 volume：1 項")
+        self.assertEqual(page.locator("#dialog .targets li li span").all_inner_texts(), ["75ad406b90f2", f"{2:012x}"])
+        expect(page.locator('#dialog [data-action="goClean"]')).to_contain_text("永久刪除 3 項")
+        expect(page.locator("#dialog .warn")).to_contain_text("無法復原")
+        self.click(page, "dismiss")
+        self.assertEqual(self.calls(page, "docker_clean"), [])
+        self.click(page, "askClean")
+        self.click(page, "goClean")
+        expect(page.locator("main")).to_contain_text("釋放約 4 GB")
+        expect(page.locator('[data-action="compact"]')).to_be_visible()
+        keys = ["cache", f"volume:{2:064x}", "image:sha256:4@sha256:4"]
+        self.assertEqual([sorted(c["keys"]) for c in self.calls(page, "docker_clean")], [sorted(keys)])
+
+    def test_docker_needs_a_selection(self):
+        page = self.open()
+        self.click(page, "docker")
+        page.locator("#pickAll").uncheck()
+        self.click(page, "dockerKind:cache")
+        page.locator(".picks li input").uncheck()
+        self.click(page, "askClean")
+        expect(page.locator("#message")).to_contain_text("至少選一個")
+        expect(page.locator("#dialog")).not_to_be_visible()
+
+    def test_docker_failure_keeps_selection(self):
+        page = self.open(docker_clean={"fault": {"code": "failed", "detail": "x"}})
+        self.click(page, "docker")
+        self.click(page, "askClean")
+        self.click(page, "goClean")
+        expect(page.locator("#message")).to_contain_text("沒有完成")
+        expect(page.locator("#picked")).to_contain_text("3 項")
+
+    def test_docker_explains_partial_result_and_shared_desktop(self):
+        logs = [{"id": "3-docker-outpost.log", "kind": "docker", "name": "outpost", "at": 0, "state": "done"}, *REPLIES["list_logs"]]
+        page = self.open(docker_list={**REPLIES["docker_list"], "server": "Docker Desktop"}, docker_clean={"removed": 2, "failed": 1, "freed": GB}, list_logs=logs)
+        self.click(page, "docker")
+        expect(page.locator(".rail p.note")).to_contain_text("其他 WSL")
+        self.click(page, "askClean")
+        expect(page.locator("#dialog")).to_contain_text("其他 WSL")
+        expect(page.locator('#dialog [data-action="goClean"]')).to_have_attribute("label", "清理")
+        self.click(page, "goClean")
+        expect(page.locator("main")).to_contain_text("有 1 項沒有刪除")
+        expect(page.locator("main")).to_contain_text("由 Docker Desktop 管理")
+        expect(page.locator('main [data-action="compact"]')).to_have_count(0)
+        self.click(page, "cleanLog")
+        expect(page.locator(".logView h2")).to_have_text("清理 outpost 的 Docker")
+
+    def test_docker_unavailable_or_empty(self):
+        for reply, text, action in (({"reason": "missing", "detail": "x", "items": []}, "沒有 Docker", "details"),
+                                    ({"reason": "offline", "detail": "Cannot connect", "items": []}, "Cannot connect", "docker"),
+                                    ({"server": "x", "items": []}, "沒有可以清理", "home")):
+            with self.subTest(text):
+                page = self.open(docker_list=reply)
+                self.click(page, "docker")
+                expect(page.locator("main")).to_contain_text(text)
+                expect(page.locator(f'main .empty [data-action="{action}"]')).to_be_visible()
+
+    def test_slow_requests_do_not_block_other_buttons(self):
+        page = self.open(latest={"hang": True})
+        self.click(page, "details")
+        page.wait_for_selector(".toolRow")
+        page.evaluate("window.replies.overview = { hang: true }")
+        self.click(page, "home")
+        self.click(page, "backup")
+        page.wait_for_selector("#encrypt")
+        page.evaluate("window.replies.details = { hang: true }")
+        self.click(page, "home")
+        self.click(page, "details")
+        self.click(page, "home")
+        expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_failed_query_returns_home_with_reason(self):
+        page = self.open(details={"fault": {"code": "query", "detail": "no python"}})
+        self.click(page, "details")
+        expect(page.locator("#message")).to_contain_text("no python")
+        expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_logs_filter_copy_and_return(self):
+        page = self.open()
+        self.create(page)
+        self.click(page, "logs")
+        expect(page.locator(".logRail curio-button")).to_have_count(3)
+        page.locator("curio-segment").get_by_text("有問題").click()
+        expect(page.locator(".logRail curio-button")).to_have_count(1)
+        expect(page.locator("curio-terminal .pin")).to_contain_text("timed out")
+        self.click(page, "copyLog")
+        expect(page.locator("#message")).to_have_text("已複製日誌。")
+        self.click(page, "return")
+        self.assertEqual(page.locator("#password input").input_value(), "right")
+
+    def test_logs_and_settings_open_from_any_page(self):
+        page = self.open()
+        self.click(page, "details")
+        self.click(page, "settings")
+        expect(page.locator('.heading [data-action="settings"]')).to_have_count(0)
+        self.click(page, "logs")
+        expect(page.locator('.heading [data-action="logs"]')).to_have_count(0)
+        self.click(page, "return")
+        expect(page.locator("h1")).to_have_text("環境詳細資料")
+
+    def test_languages_keep_their_own_names(self):
+        page = self.open()
+        self.click(page, "settings")
+        options = page.locator("[data-key=lang] [role=radio]")
+        expect(options).to_have_text(["跟隨系統", "繁體中文", "English"])
+        options.nth(2).click()
+        expect(page.locator("h1")).to_have_text("Settings")
+        expect(options).to_have_text(["System", "繁體中文", "English"])
+        options.nth(1).click()
+        expect(page.locator("h1")).to_have_text("設定")
+
+    def test_settings_are_remembered(self):
+        page = self.open()
+        self.click(page, "settings")
+        page.locator("[data-key=lang]").get_by_text("English").click()
+        page.locator("[data-key=theme]").get_by_text("Dark").click()
+        self.assertEqual(self.title(page), "Settings")
+        page.reload()
+        expect(page.locator("h1")).to_have_text("Environments")
+        self.assertEqual(page.evaluate("document.documentElement.style.getPropertyValue('--curio-scheme')"), "dark")
+
+    def test_finished_compacting_does_not_leave_the_current_page(self):
+        page = self.open(compact={"wait": True})
+        self.click(page, "compact")
+        self.click(page, "goCompact")
+        page.wait_for_function("window.waiting?.length")
+        self.click(page, "settings")
+        self.click(page, "logs")
+        self.answer(page, 0, None)
+        expect(page.locator("#message")).to_have_text("壓縮完成")
+        expect(page.locator("h1")).to_have_text("日誌")
+        self.click(page, "settings")
+        self.click(page, "return")
+        expect(page.locator("h1")).to_have_text("開發環境")
+        expect(page.locator(".overview h2")).to_have_text("outpost")
+
+    def test_failed_compacting_is_explained_after_returning(self):
+        for code, text, where in (("failed", "沒有完成", "#message"), ("readonly", "wsl --shutdown", "#dialog")):
+            with self.subTest(code):
+                page = self.open(compact={"wait": True})
+                self.click(page, "compact")
+                self.click(page, "goCompact")
+                page.wait_for_function("window.waiting?.length")
+                self.click(page, "settings")
+                self.answer(page, 0, {"code": code, "detail": ""}, "reject")
+                expect(page.locator("#message")).to_have_text(re.compile("."))
+                expect(page.locator("#dialog")).not_to_be_visible()
+                page.evaluate("document.querySelector('#message').textContent = ''")
+                self.click(page, "return")
+                expect(page.locator(where)).to_contain_text(text)
+                expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_explanation_is_shown_before_home_is_read(self):
+        page = self.open(compact={"wait": True})
+        self.click(page, "compact")
+        self.click(page, "goCompact")
+        self.click(page, "settings")
+        self.answer(page, 0, {"code": "readonly", "detail": ""}, "reject")
+        page.evaluate("window.replies.overview = { wait: true }")
+        self.click(page, "return")
+        # 不等首頁讀完，之後才不會蓋掉使用者打開的對話框，或因為再次離開而遺失
+        expect(page.locator("#dialog")).to_contain_text("wsl --shutdown")
+        self.answer(page, 1, REPLIES["overview"])
+        expect(page.locator("#dialog")).to_be_visible()
+        expect(page.locator("#dialog [data-action=dismiss]")).to_be_focused()
+        self.click(page, "dismiss")
+        self.click(page, "settings")
+        self.click(page, "return")
+        expect(page.locator("#dialog")).not_to_be_visible()
+
+    def test_older_home_read_does_not_replace_a_newer_one(self):
+        page = self.open()
+        self.click(page, "details")
+        page.evaluate("window.replies.overview = { wait: true }")
+        self.click(page, "home")
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        for index, version in ((1, "v1.0.1"), (0, "v1.0.0")):
+            self.answer(page, index, {**REPLIES["overview"], "environments": [environment(version=version)]})
+            expect(page.locator(".facts")).to_contain_text("v1.0.1")
+
+    def test_older_log_read_does_not_replace_the_chosen_log(self):
+        page = self.open()
+        self.click(page, "logs")
+        self.click(page, "settings")
+        page.evaluate("window.replies.read_log = { wait: true }")
+        self.click(page, "logs")
+        self.click(page, "record:2-update-outpost.log")
+        self.answer(page, 1, ["newer"])
+        self.answer(page, 0, ["older"])
+        expect(page.locator("curio-terminal")).to_contain_text("newer")
+
+    def test_missed_success_does_not_replace_a_newer_failure(self):
+        overview = {"wsl": "ok", "names": ["outpost", "dev"], "environments": [environment(), environment("dev")]}
+        page = self.open(compact={"wait": True}, overview=overview)
+        self.click(page, "compact")
+        self.click(page, "goCompact")
+        self.click(page, "settings")
+        self.answer(page, 0, None)
+        page.evaluate("window.replies.overview = { wait: true }")
+        self.click(page, "return")
+        for action in ("env:dev", "compact", "goCompact"):
+            self.click(page, action)
+        self.answer(page, 2, {"code": "failed", "detail": ""}, "reject")
+        self.answer(page, 3, overview)
+        expect(page.locator("#message")).to_contain_text("沒有完成")
+
+    def open_unfinished(self, **replies):
+        """兩個未完成的環境都停在建立帳號，之後讀取首頁都要等待"""
+        partials = [{"kind": "create", "step": "user", "log": "1-create-dev.log", "plan": {"account": account, "archive": ""}} for account in ("alice", "bob")]
+        overview = {"wsl": "ok", "names": ["dev", "test"],
+                    "environments": [environment(name, partial=partial) for name, partial in zip(("dev", "test"), partials)]}
+        page = self.open(overview=overview, **replies)
+        page.evaluate("window.replies.overview = { wait: true }")
+        return page, overview
+
+    def refresh(self, page):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+    def values(self, page):
+        return [page.locator(f"#{field} input").input_value() for field in ("account", "password")]
+
+    def test_wrong_password_is_shown_only_for_its_environment(self):
+        page, overview = self.open_unfinished(resume={"wait": True})
+        self.fill(page, password="wrong")
+        self.click(page, "resume")
+        self.click(page, "settings")
+        self.refresh(page)
+        self.answer(page, 0, {"code": "password", "detail": ""}, "reject")
+        self.click(page, "return")
+        expect(page.locator("#password")).to_have_attribute("error", re.compile("."))
+        self.click(page, "env:test")
+        expect(page.locator("#password")).not_to_have_attribute("error", re.compile("."))
+        self.click(page, "settings")
+        self.click(page, "return")
+        self.answer(page, 1, overview)
+        expect(page.locator(".work h2")).to_have_text("test")
+        expect(page.locator("#password")).not_to_have_attribute("error", re.compile("."))
+
+    def test_refreshing_home_does_not_interrupt_typing(self):
+        page, overview = self.open_unfinished()
+        # 還沒有輸入密碼時，也保留焦點與選取的範圍
+        self.refresh(page)
+        page.locator("#account input").press_sequentially("abcd")
+        page.keyboard.press("Control+a")
+        self.answer(page, 0, overview)
+        page.keyboard.type("dev")
+        self.assertEqual(self.values(page), ["dev", ""])
+        page, overview = self.open_unfinished()
+        self.refresh(page)
+        page.locator("#password input").press_sequentially("abcd")
+        page.keyboard.press("Tab")
+        self.answer(page, 0, overview)
+        page.keyboard.press("Enter")
+        expect(page.locator("#password input")).to_have_attribute("type", "text")
+        self.assertEqual(self.calls(page, "resume"), [])
+
+    def test_home_is_updated_while_typing(self):
+        page, overview = self.open_unfinished()
+        self.fill(page, password="right", account="Bad!")
+        self.click(page, "resume")
+        expect(page.locator("#account")).to_have_attribute("error", re.compile("."))
+        self.refresh(page)
+        # 只更新左邊的清單，表單的內容、焦點與錯誤訊息都還在
+        self.answer(page, 0, {**overview, "environments": [*overview["environments"], environment("new")]})
+        expect(page.locator(".rail")).to_contain_text("new")
+        self.assertEqual(self.values(page), ["Bad!", "right"])
+        expect(page.locator("#account input")).to_be_focused()
+        expect(page.locator("#account")).to_have_attribute("error", re.compile("."))
+
+    def test_background_refresh_keeps_focus_and_input(self):
+        page, overview = self.open_unfinished()
+        self.fill(page, account="carol")
+        self.click(page, "settings")
+        self.click(page, "return")
+        page.locator('[data-action="env:dev"] button').focus()
+        added = {**overview, "environments": [*overview["environments"], environment("new")]}
+        self.answer(page, 0, added)
+        expect(page.locator(".rail")).to_contain_text("new")
+        expect(page.locator('[data-action="env:dev"]')).to_be_focused()
+        self.assertEqual(self.values(page), ["carol", ""])
+        # 環境換成別的時，焦點不留在同名的按鈕上
+        page.locator('[data-action="resume"] button').focus()
+        self.refresh(page)
+        self.answer(page, 1, {**overview, "environments": added["environments"][1:]})
+        expect(page.locator(".work h2")).to_have_text("test")
+        expect(page.locator("h1")).to_be_focused()
+
+    def test_unchanged_home_is_not_drawn_again(self):
+        overview = {"wsl": "ok", "names": ["outpost"], "environments": [environment()]}
+        page = self.open(overview=overview)
+        page.evaluate("window.replies.overview = { wait: true }")
+        for index, leave in enumerate((lambda: self.refresh(page), lambda: self.click(page, "return"), lambda: self.click(page, "home"))):
+            if index:
+                self.click(page, "settings" if index == 1 else "create")
+            leave()
+            page.evaluate("window.button = document.querySelector('[data-action=terminal]')")
+            self.answer(page, index, overview)
+            self.assertTrue(page.evaluate("window.button.isConnected"), index)
+
+    def test_list_stays_where_it_was_scrolled(self):
+        names = [f"dev{n}" for n in range(12)]
+        overview = {"wsl": "ok", "names": names, "environments": [environment(name) for name in names]}
+        page = self.open(overview=overview)
+        page.evaluate("window.replies.overview = { wait: true }")
+        top = lambda: page.evaluate("document.querySelector('.rail').scrollTop")
+        scroll = lambda: page.evaluate("document.querySelector('.rail').scrollTop = 200")
+        changed = lambda count: {**overview, "environments": [environment(name, running=n >= count) for n, name in enumerate(names)]}
+        for index, leave in enumerate(("settings", "create")):
+            self.click(page, leave)
+            self.click(page, "return" if leave == "settings" else "home")
+            scroll()
+            self.answer(page, index, changed(index + 1))
+            expect(page.locator(".rail [data-dot=off]")).to_have_count(index + 1)
+            self.assertEqual(top(), 200)
+        self.click(page, "env:dev7")
+        expect(page.locator(".overview h2")).to_have_text("dev7")
+        self.assertEqual(top(), 200)
+
+    def test_log_list_stays_where_it_was_scrolled(self):
+        entry = {"kind": "update", "name": "outpost", "at": 0, "state": "done"}
+        page = self.open(list_logs=[{**entry, "id": f"{n}-update-outpost.log"} for n in range(20)])
+        self.click(page, "logs")
+        page.evaluate("document.querySelector('.rail').scrollTop = 300")
+        self.click(page, "record:8-update-outpost.log")
+        expect(page.locator('[data-action="record:8-update-outpost.log"]')).to_have_attribute("data-current", "true")
+        self.assertEqual(page.evaluate("document.querySelector('.rail').scrollTop"), 300)
+
+    def test_home_is_updated_while_other_work_continues(self):
+        page, overview = self.open_unfinished()
+        running = {**overview, "environments": [overview["environments"][0], environment("test")]}
+        # 返回時日誌還沒讀完
+        self.click(page, "logs")
+        page.evaluate("window.replies.read_log = { wait: true }")
+        self.click(page, "record:1-backup-outpost.log")
+        self.click(page, "return")
+        self.answer(page, 1, running)
+        expect(page.locator('[data-action="env:test"]')).to_have_attribute("data-dot", "run")
+        self.answer(page, 0, [])
+        expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_docker_can_be_cleaned_after_scrolling_the_list(self):
+        page = self.open(docker_clean={"wait": True})
+        self.click(page, "docker")
+        page.add_style_tag(content=".rail { max-height: 200px }")
+        page.evaluate("document.querySelector('.rail').scrollTop = 100")
+        self.assertGreater(page.evaluate("document.querySelector('.rail').scrollTop"), 0)
+        self.click(page, "askClean")
+        self.click(page, "goClean")
+        self.answer(page, 0, REPLIES["docker_clean"])
+        expect(page.locator("main")).to_contain_text("釋放約 4 GB")
+
+    def test_answers_are_not_used_for_another_environment(self):
+        page, overview = self.open_unfinished()
+        self.fill(page, account="carol")
+        self.click(page, "settings")
+        self.click(page, "return")
+        self.answer(page, 0, {**overview, "environments": overview["environments"][1:]})
+        expect(page.locator(".work h2")).to_have_text("test")
+        self.assertEqual(self.values(page), ["bob", ""])
+
+    def test_unfinished_environment_is_shown_after_home_is_read(self):
+        page, overview = self.open_unfinished()
+        self.click(page, "create")
+        self.click(page, "home")
+        # 停在哪一步可能已經不同，先不讓使用者輸入
+        expect(page.locator(".rail")).to_contain_text("dev")
+        expect(page.locator("#password")).to_have_count(0)
+        self.answer(page, 0, overview)
+        expect(page.locator("#password")).to_be_visible()
+
+    def test_new_environment_is_not_mistaken_for_another(self):
+        page = self.start()
+        self.send(page, index=1, state="failed", error="account:docker", finished=5000)
+        page.evaluate("window.replies.overview = { wait: true }")
+        self.click(page, "leave")
+        # 清單還沒有 dev，不能顯示成其他環境
+        expect(page.locator("main")).not_to_contain_text("outpost")
+        self.answer(page, 0, {"wsl": "ok", "names": ["outpost", "dev"], "environments": [environment(), environment("dev")]})
+        expect(page.locator(".overview h2")).to_have_text("dev")
+
+    def test_started_work_does_not_leave_the_current_page(self):
+        page = self.open(start={"wait": True})
+        self.click(page, "update")
+        self.fill(page, password="right")
+        self.click(page, "startUpdate")
+        page.wait_for_function("window.waiting?.length")
+        self.click(page, "settings")
+        page.evaluate("job => { window.replies.job = job }", job(kind="update", name="outpost"))
+        self.answer(page, 0, None)
+        expect(page.locator("h1")).to_have_text("設定")
+        self.click(page, "return")
+        expect(page.locator(".timeline")).to_be_visible()
+
+    def test_location_is_checked_while_the_settings_are_open(self):
+        for valid in (True, False):
+            with self.subTest(valid=valid):
+                page = self.open(check_location={"wait": True})
+                self.create(page)
+                self.fill(page, location="D:\\x")
+                self.click(page, "next")
+                page.wait_for_function("window.waiting?.length")
+                self.click(page, "settings")
+                theme = page.locator("[data-key=theme] [aria-checked=true]")
+                theme.focus()
+                self.answer(page, 0, valid)
+                expect(theme).to_be_focused()
+                self.click(page, "return")
+                if valid:
+                    expect(page.locator("#tools")).to_be_visible()
+                else:
+                    expect(page.locator("#location")).to_have_attribute("error", re.compile("."))
+
+    def test_every_view_fits_and_is_translated(self):
+        chinese = """() => { const found = []; const walk = n => { if (n.nodeType === 3) { if (/[\\u4e00-\\u9fff]/.test(n.data) &&
+          n.parentElement?.getClientRects().length) found.push(n.data.trim()) } else if (!/^(STYLE|SCRIPT)$/.test(n.nodeName)) {
+          if (n.shadowRoot) walk(n.shadowRoot); n.childNodes.forEach(walk) } }; walk(document.body); return found }"""
+        overflow = """() => [document.documentElement, ...document.querySelectorAll('.panel, .work, .rail, .scroller, footer, .facts > div, .toolRow, .picks li')]
+          .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className || e.tagName)"""
+        shots = os.environ.get("SHOTS")
+        for locale, size, scheme in (("zh-TW", (1040, 720), "light"), ("en-US", (1040, 720), "dark"), ("en-US", (800, 600), "light"), ("zh-TW", (800, 600), "dark"),
+                                     ("zh-TW", (1920, 1080), "light")):
+            for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "docker", "volumes", "logs", "settings", "failed"):
+                with self.subTest(locale=locale, size=size, view=view):
+                    page = self.open(locale, size, scheme, job=job(index=8, state="failed", error="E: Unable to fetch", finished=9000) if view == "failed" else None)
+                    if view in ("create", "tools", "extras"):
+                        self.create(page)
+                        for _ in range(("create", "tools", "extras").index(view)):
+                            self.click(page, "next")
+                    elif view == "restore":
+                        self.click(page, "backup")
+                        page.locator("curio-tabs [role=tab]").nth(1).click()
+                    elif view == "volumes":
+                        self.click(page, "docker")
+                        self.click(page, "dockerKind:volume")
+                    elif view not in ("home", "failed"):
+                        self.click(page, view)
+                    page.wait_for_selector("[aria-busy=true].empty", state="detached")
+                    page.wait_for_timeout(250 if shots else 60)
+                    if shots:
+                        page.screenshot(path=f"{shots}/{view}-{locale}-{size[0]}.png")
+                    self.assertEqual(page.evaluate(overflow), [])
+                    if locale == "en-US":
+                        self.assertEqual([x for x in page.evaluate(chinese) if x not in ("繁體中文",)], [])
+
+
+if __name__ == "__main__":
+    if not (DIST / "js/main.js").exists():
+        sys.exit("請先在 desktop/ 執行 npm run build")
+    unittest.main()

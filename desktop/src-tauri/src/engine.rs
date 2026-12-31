@@ -1,0 +1,1042 @@
+//! 執行工作：建立、更新、補裝、備份、還原與壓縮。同一時間只做一件。
+use crate::fonts;
+use crate::logs::{Log, Logs, clean, now};
+use crate::store::{Partial, Pending, Plan, Record, Store};
+use crate::wsl::{self, Distro};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+const DISTRO: &str = "Ubuntu-26.04";
+/// 超過這個時間（毫秒）才出現的同名 WSL，不當作是桌面版建立的
+const PENDING_LIMIT: u64 = 3_600_000;
+const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+/// outpost import --plan 與 update --to 的結束碼：和確認時不同，沒有修改任何東西
+const CHANGED: i32 = 3;
+const OUTPOST: &str = "~/.local/share/outpost/lib/outpost";
+const DOCKER: &str = "~/.local/share/outpost/lib/outpost-docker";
+const INSTALL: &str = "~/.local/share/outpost/scripts/install.sh";
+/// 換成要執行的程式；args 的第一項是程式路徑
+const EXEC: &str = "import os;os.environ.update(j['env']);p=os.path.expanduser(j['args'][0]);os.execv(p,[p,*j['args'][1:]])";
+const RUN: &str = include_str!("linux/run.py");
+const USER: &str = include_str!("linux/user.py");
+const CLONE: &str = include_str!("linux/clone.py");
+const FILE: &str = include_str!("linux/file.py");
+
+/// install.sh 的步驟，依執行順序
+const TOOLS: [&str; 12] = ["base", "cli", "git", "python", "node", "java", "db", "sync", "fonts", "shell", "monitor", "docker"];
+const REQUIRED: [&str; 5] = ["base", "cli", "git", "sync", "shell"];
+
+/// 失敗的原因。code 由介面翻譯，detail 是原始訊息
+#[derive(Debug, Serialize)]
+pub struct Fault {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl Fault {
+    pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        Self { code, detail: detail.into() }
+    }
+}
+
+impl From<io::Error> for Fault {
+    fn from(error: io::Error) -> Self {
+        Self::new("system", error.to_string())
+    }
+}
+
+type Outcome<T> = Result<T, Fault>;
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Request {
+    pub kind: String,
+    pub name: String,
+    pub plan: Plan,
+    pub password: String,
+    pub archive_password: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub kind: String,
+    pub name: String,
+    pub steps: Vec<String>,
+    pub index: usize,
+    /// working、done、failed 或 stopped
+    pub state: &'static str,
+    pub started: u64,
+    pub finished: Option<u64>,
+    pub error: Option<String>,
+    /// 沒有完成的選填項目
+    pub warnings: Vec<String>,
+    /// 匯出檔已經還原，包括只還原一部分；繼續時不再還原
+    pub restored: bool,
+    /// WSL 已經建立，停止後會保留
+    pub created: bool,
+    pub log: String,
+}
+
+struct Active {
+    job: Job,
+    request: Request,
+}
+
+pub struct Engine {
+    pub app: AppHandle,
+    pub store: Store,
+    pub logs: Logs,
+    pub repo: String,
+    busy: Mutex<Option<&'static str>>,
+    active: Mutex<Option<Active>>,
+    input: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+    stopping: AtomicBool,
+}
+
+pub struct Busy<'a>(&'a Engine);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        *self.0.busy.lock().unwrap() = None;
+    }
+}
+
+fn plan_steps(kind: &str, plan: &Plan) -> Vec<String> {
+    let mut steps = match kind {
+        "create" => vec!["setup", "user", "download"],
+        "update" => vec!["download"],
+        _ => vec![],
+    };
+    let tools = TOOLS.iter().filter(|t| plan.tools.iter().any(|p| p == *t) || kind == "create" && REQUIRED.contains(t));
+    steps.extend(tools);
+    if kind == "create" {
+        let extras = !plan.archive.is_empty() || plan.ssh || plan.font || !plan.git_name.is_empty() || !plan.git_email.is_empty();
+        if extras {
+            steps.push("extras");
+        }
+        steps.push("restart");
+    } else {
+        steps.push("check");
+    }
+    steps.into_iter().map(str::to_owned).collect()
+}
+
+/// 從 index 開始還要執行的 install.sh 步驟，以逗號分隔
+fn remaining_tools(steps: &[String], index: usize) -> String {
+    let rest = steps[index..].iter().map(String::as_str).filter(|s| TOOLS.contains(s));
+    rest.collect::<Vec<_>>().join(",")
+}
+
+/// 同名的 WSL 是上次建立的，只是還沒有完成轉換成 WSL 2
+fn unconverted(record: Option<Record>) -> bool {
+    record.and_then(|r| r.partial).is_some_and(|p| p.kind == "create" && p.step == "setup")
+}
+
+/// 建立 WSL 並轉換成 WSL 2。只有建立途中停止時才執行 discard；建立之後停止或失敗都保留，才能接續
+fn establish(
+    found: Option<Distro>,
+    create: impl FnOnce() -> Outcome<Distro>,
+    convert: impl FnOnce(&Distro) -> Outcome<()>,
+    discard: impl FnOnce(),
+) -> Outcome<()> {
+    let created = found.map_or_else(create, Ok);
+    if matches!(&created, Err(f) if f.code == "stopped") {
+        discard();
+    }
+    let distro = created?;
+    if distro.wsl2 { Ok(()) } else { convert(&distro) }
+}
+
+/// 缺少的步驟補裝一次，仍然缺少才算失敗
+fn settle(missing: impl Fn() -> Outcome<Vec<String>>, repair: impl FnOnce(&str) -> Outcome<()>) -> Outcome<()> {
+    let found = missing()?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    repair(&found.join(","))?;
+    let left = missing()?;
+    if left.is_empty() { Ok(()) } else { Err(Fault::new("incomplete", left.join(", "))) }
+}
+
+/// 重新執行選填項目時仍然成立的警告。匯出檔還原過就不再還原，其他項目都會重新執行
+fn standing(warnings: &[String], restored: bool) -> Vec<String> {
+    warnings.iter().filter(|w| restored && *w == "partial").cloned().collect()
+}
+
+/// outpost export 略過的項目；其他輸出是 None
+fn skipped(line: &str) -> Option<String> {
+    let (path, _reason) = line.strip_prefix("  略過 ")?.rsplit_once('：')?;
+    Some(path.to_owned())
+}
+
+pub fn is_sparse(disk: &Path) -> io::Result<bool> {
+    Ok(std::fs::metadata(disk)?.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0)
+}
+
+fn parse(line: &str) -> Outcome<Value> {
+    serde_json::from_str(line).map_err(|e| Fault::new("failed", e.to_string()))
+}
+
+/// 更名；新的檔名已經存在時失敗，不取代它。std::fs::rename 會直接取代
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: 兩個路徑都是以 0 結尾的 UTF-16 字串，呼叫期間有效
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// 寫完整後才換成正式檔名。只動自己建立的檔案，同名的其他檔案保持原樣。write 回傳 false 表示沒有寫完整
+fn save(target: &Path, write: impl FnOnce(&mut File) -> io::Result<bool>) -> Outcome<()> {
+    let folder = target.parent().ok_or_else(|| Fault::new("folder", ""))?;
+    let taken = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists;
+    let start = now();
+    let (temporary, mut file) = (start..)
+        .map(|n| folder.join(format!(".outpost-{n}.tmp")))
+        .map(|path| (File::create_new(&path), path))
+        .find(|(file, _)| !matches!(file, Err(e) if taken(e)))
+        .map(|(file, path)| file.map(|f| (path, f)))
+        .ok_or_else(|| Fault::new("system", ""))??;
+    let written = write(&mut file);
+    drop(file);
+    let result = match written {
+        Ok(true) => rename_new(&temporary, target),
+        Ok(false) => Err(io::Error::other("incomplete")),
+        Err(error) => Err(error),
+    };
+    result.map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        if taken(&error) { Fault::new("exists", target.display().to_string()) } else { Fault::from(error) }
+    })
+}
+
+fn looks_like_error(line: &str) -> bool {
+    let line = line.trim_start().to_lowercase();
+    ["✗", "e:", "error", "fatal", "錯誤", "curl: ("].iter().any(|p| line.starts_with(p))
+}
+
+/// 把輸出依換行與歸位字元切成行，去掉控制碼後交給 send
+fn split_lines(mut source: impl Read, send: impl Fn(String)) {
+    let mut pending = Vec::new();
+    let mut buffer = [0; 8192];
+    while let Ok(count @ 1..) = source.read(&mut buffer) {
+        for &byte in &buffer[..count] {
+            if byte == b'\n' || byte == b'\r' {
+                if let Some(line) = clean(&String::from_utf8_lossy(&pending)) {
+                    send(line);
+                }
+                pending.clear();
+            } else {
+                pending.push(byte);
+            }
+        }
+    }
+    if let Some(line) = clean(&String::from_utf8_lossy(&pending)) {
+        send(line);
+    }
+}
+
+impl Engine {
+    pub fn new(app: AppHandle, store: Store, logs: Logs, repo: String) -> Self {
+        Self {
+            app,
+            store,
+            logs,
+            repo,
+            busy: Mutex::default(),
+            active: Mutex::default(),
+            input: Mutex::default(),
+            child: Mutex::default(),
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    /// 建立 WSL 時程式被強制結束，Windows 仍會在背景裝完。出現之後，把它記成未完成的環境
+    pub fn recover(&self) {
+        if self.busy().is_some() {
+            return;
+        }
+        let Some(pending) = self.store.pending() else { return };
+        let found = wsl::find(&pending.name).filter(|d| !pending.existing.contains(&d.guid));
+        let expired = now().saturating_sub(pending.at) > PENDING_LIMIT;
+        if let Some(distro) = found.filter(|_| !expired) {
+            let _ = self.store.update(&distro.guid, |r| r.partial = Some(pending.partial));
+        } else if !expired {
+            return;
+        }
+        let _ = self.store.set_pending(None);
+    }
+
+    pub fn begin(&self, what: &'static str) -> Outcome<Busy<'_>> {
+        let mut busy = self.busy.lock().unwrap();
+        if busy.is_some() {
+            return Err(Fault::new("busy", ""));
+        }
+        *busy = Some(what);
+        self.stopping.store(false, Ordering::SeqCst);
+        Ok(Busy(self))
+    }
+
+    pub fn busy(&self) -> Option<&'static str> {
+        *self.busy.lock().unwrap()
+    }
+
+    pub fn job(&self) -> Option<Job> {
+        self.active.lock().unwrap().as_ref().map(|a| a.job.clone())
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Job)) {
+        let mut active = self.active.lock().unwrap();
+        if let Some(active) = active.as_mut() {
+            change(&mut active.job);
+            let _ = self.app.emit("job", &active.job);
+        }
+    }
+
+    fn write(&self, log: &Log, text: &str) {
+        let line = log.line(text);
+        let _ = self.app.emit("line", json!({ "log": log.id, "line": line }));
+    }
+
+    /// 執行指令並逐行記錄，回傳結束碼。input 寫入標準輸入；keep 時保持開啟，關閉它就是要求停止
+    fn run(&self, log: &Log, mut command: Command, input: &[u8], keep: bool, mut each: impl FnMut(&str)) -> Outcome<i32> {
+        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input)?;
+            if keep {
+                *self.input.lock().unwrap() = Some(stdin);
+            }
+        }
+        *self.child.lock().unwrap() = Some(child);
+        let (sender, lines) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let other = sender.clone();
+            scope.spawn(move || stdout.map(|s| split_lines(s, |l| drop(sender.send(l)))));
+            scope.spawn(move || stderr.map(|s| split_lines(s, |l| drop(other.send(l)))));
+            for line in lines {
+                self.write(log, &line);
+                each(&line);
+            }
+        });
+        self.input.lock().unwrap().take();
+        let child = self.child.lock().unwrap().take();
+        let code = child.map_or(Ok(None), |mut c| c.wait().map(|s| s.code()))?;
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(Fault::new("stopped", ""));
+        }
+        Ok(code.unwrap_or(-1))
+    }
+
+    /// 在虛擬終端機執行指令，需要密碼時代為回答
+    fn unattended(&self, log: &Log, name: &str, args: &[&str], password: &str, each: impl FnMut(&str)) -> Outcome<i32> {
+        let data = json!({ "args": args, "password": password, "env": { "OUTPOST_REPO": self.repo } });
+        self.run(log, wsl::python(name, false), &wsl::python_input(RUN, data), true, each)
+    }
+
+    fn check(&self, log: &Log, command: Command, input: &[u8]) -> Outcome<()> {
+        let mut last = String::new();
+        match self.run(log, command, input, false, |l| last = l.to_owned())? {
+            0 => Ok(()),
+            _ => Err(Fault::new("failed", last)),
+        }
+    }
+
+    pub fn start(self: &Arc<Self>, request: Request) -> Outcome<()> {
+        let steps = plan_steps(&request.kind, &request.plan);
+        self.launch(request, steps, 0, Partial::default())
+    }
+
+    /// account 是空的時沿用原本的帳號；帳號設定完成之後不能更換
+    pub fn resume(self: &Arc<Self>, name: &str, password: String, archive_password: String, account: String) -> Outcome<()> {
+        let distro = wsl::find(name).ok_or_else(|| Fault::new("gone", name))?;
+        let mut partial = self.store.get(&distro.guid).and_then(|r| r.partial).ok_or_else(|| Fault::new("gone", name))?;
+        if !account.is_empty() && matches!(partial.step.as_str(), "setup" | "user") {
+            partial.plan.account = account;
+        }
+        let steps = plan_steps(&partial.kind, &partial.plan);
+        let index = steps.iter().position(|s| *s == partial.step).unwrap_or(0);
+        let request = Request { kind: partial.kind.clone(), name: distro.name, plan: partial.plan.clone(), password, archive_password };
+        self.launch(request, steps, index, partial)
+    }
+
+    /// 從失敗的步驟重試，沿用這次輸入的密碼
+    pub fn retry(self: &Arc<Self>) -> Outcome<()> {
+        let active = self.active.lock().unwrap().take().filter(|a| a.job.state == "failed");
+        let Active { job, request } = active.ok_or_else(|| Fault::new("gone", ""))?;
+        let previous = Partial { log: job.log, warnings: job.warnings, restored: job.restored, ..Partial::default() };
+        self.launch(request, job.steps, job.index, previous)
+    }
+
+    /// previous 是先前執行的紀錄；第一次執行時是空的
+    fn launch(self: &Arc<Self>, request: Request, steps: Vec<String>, index: usize, previous: Partial) -> Outcome<()> {
+        let busy = self.begin("job")?;
+        // 帳號已經存在時才驗證；建立帳號之前，這是要設定的新密碼
+        if !matches!(steps[index].as_str(), "setup" | "user") {
+            let data = json!({ "args": ["sudo", "-k", "true"], "password": request.password, "env": {} });
+            let mut child = wsl::python(&request.name, false).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            let mut stdin = child.stdin.take().ok_or_else(|| Fault::new("system", ""))?;
+            stdin.write_all(&wsl::python_input(RUN, data))?;
+            if !child.wait()?.success() {
+                return Err(Fault::new("password", ""));
+            }
+        }
+        let log = match Some(previous.log).filter(|id| !id.is_empty()).and_then(|id| self.logs.reopen(&id).ok()) {
+            Some(log) => log,
+            None => self.logs.create(&request.kind, &request.name)?,
+        };
+        let job = Job {
+            kind: request.kind.clone(),
+            name: request.name.clone(),
+            steps,
+            index,
+            state: "working",
+            started: now(),
+            finished: None,
+            error: None,
+            warnings: previous.warnings,
+            restored: previous.restored,
+            created: false,
+            log: log.id.clone(),
+        };
+        *self.active.lock().unwrap() = Some(Active { job, request: request.clone() });
+        self.change(|_| {});
+        std::mem::forget(busy);
+        let engine = Arc::clone(self);
+        std::thread::spawn(move || {
+            let result = engine.work(&request, &log);
+            engine.conclude(result, &log);
+            drop(Busy(&engine));
+            engine.change(|_| {});
+        });
+        Ok(())
+    }
+
+    fn step(&self) -> (String, usize) {
+        let job = self.job().expect("執行中一定有工作");
+        (job.steps[job.index].clone(), job.index)
+    }
+
+    /// 換到指定的步驟，並記下來供中斷後繼續
+    fn reach(&self, request: &Request, index: usize) {
+        self.change(|job| job.index = index);
+        self.remember(request);
+    }
+
+    fn remember(&self, request: &Request) {
+        let Some(job) = self.job() else { return };
+        let step = job.steps[job.index].clone();
+        let (kind, plan) = (request.kind.clone(), request.plan.clone());
+        let partial = Partial { kind, step, plan, log: job.log, warnings: job.warnings, restored: job.restored };
+        if let Some(distro) = wsl::find(&request.name) {
+            let _ = self.store.update(&distro.guid, |r| r.partial = Some(partial));
+        }
+    }
+
+    fn work(&self, request: &Request, log: &Log) -> Outcome<()> {
+        loop {
+            let (step, index) = self.step();
+            if step != "setup" {
+                self.remember(request);
+            }
+            if !TOOLS.contains(&step.as_str()) {
+                self.write(log, &format!("INFO   {step}"));
+            }
+            match step.as_str() {
+                "setup" => self.setup(request, log)?,
+                "user" => self.create_user(request, log)?,
+                "download" if request.kind == "create" => {
+                    let data = json!({ "repo": self.repo });
+                    self.check(log, wsl::python(&request.name, false), &wsl::python_input(CLONE, data))?;
+                }
+                "extras" => self.extras(request, log)?,
+                "restart" | "check" => self.verify(request, log)?,
+                _ => {
+                    self.install(request, log, index)?;
+                    continue;
+                }
+            }
+            if index + 1 == self.job().map_or(0, |j| j.steps.len()) {
+                return Ok(());
+            }
+            self.reach(request, index + 1);
+        }
+    }
+
+    fn setup(&self, request: &Request, log: &Log) -> Outcome<()> {
+        let found = wsl::find(&request.name);
+        if found.as_ref().is_some_and(|d| !unconverted(self.store.get(&d.guid))) {
+            return Err(Fault::new("duplicate", &request.name));
+        }
+        let guids = wsl::distros().into_iter().map(|d| d.guid);
+        let others: Vec<_> = guids.filter(|guid| found.as_ref().is_none_or(|d| d.guid != *guid)).collect();
+        let partial =
+            Partial { kind: "create".into(), step: "setup".into(), plan: request.plan.clone(), log: log.id.clone(), ..Partial::default() };
+        self.change(|job| job.created = found.is_some());
+        let create = || {
+            let distro = self.create(request, log, &others, &partial)?;
+            self.change(|job| job.created = true);
+            Ok(distro)
+        };
+        let convert = |distro: &Distro| self.check(log, wsl::wsl(&["--set-version", &distro.name, "2"]), &[]);
+        establish(found, create, convert, || self.discard(request, log, &others, &partial))
+    }
+
+    /// 移除建立到一半的 WSL。移除失敗時留下紀錄，才能從首頁繼續
+    fn discard(&self, request: &Request, log: &Log, others: &[String], partial: &Partial) {
+        std::thread::sleep(Duration::from_secs(2));
+        let Some(distro) = wsl::find(&request.name).filter(|d| !others.contains(&d.guid)) else { return };
+        if wsl::wsl(&["--unregister", &distro.name]).status().is_ok_and(|s| s.success()) {
+            self.write(log, "INFO   Removed the unfinished WSL");
+        } else {
+            let _ = self.store.update(&distro.guid, |r| r.partial = Some(partial.clone()));
+            self.change(|job| job.created = true);
+            self.write(log, "WARN   Could not remove the unfinished WSL");
+        }
+    }
+
+    /// 建立 WSL 並記成未完成的環境。others 是開始之前已有的 WSL
+    fn create(&self, request: &Request, log: &Log, others: &[String], partial: &Partial) -> Outcome<Distro> {
+        let pending = Pending { at: now(), name: request.name.clone(), existing: others.to_vec(), partial: partial.clone() };
+        self.store.set_pending(Some(&pending))?;
+        let mut args = vec!["--install", DISTRO, "--name", &request.name, "--no-launch"];
+        if !request.plan.location.is_empty() {
+            args.extend(["--location", &request.plan.location]);
+        }
+        let result = self.check(log, wsl::wsl(&args), &[]);
+        let created = result.and_then(|()| {
+            // 需要重新開機時，wsl --install 回傳成功，但沒有建立
+            let distro = wsl::find(&request.name).ok_or_else(|| Fault::new("reboot", ""))?;
+            self.store.update(&distro.guid, |r| r.partial = Some(partial.clone()))?;
+            Ok(distro)
+        });
+        self.store.set_pending(None)?;
+        created
+    }
+
+    fn create_user(&self, request: &Request, log: &Log) -> Outcome<()> {
+        let data = json!({ "account": request.plan.account, "password": request.password });
+        match self.run(log, wsl::python(&request.name, true), &wsl::python_input(USER, data), false, |_| {})? {
+            0 => {}
+            3 => return Err(Fault::new("account", &request.plan.account)),
+            _ => return Err(Fault::new("failed", "")),
+        }
+        // 重新啟動後，預設帳號才會生效
+        self.check(log, wsl::wsl(&["--terminate", &request.name]), &[])
+    }
+
+    /// 執行剩下的 install.sh 步驟，結束後停在下一個步驟
+    fn install(&self, request: &Request, log: &Log, index: usize) -> Outcome<()> {
+        let steps = self.job().map(|j| j.steps).unwrap_or_default();
+        let tools = remaining_tools(&steps, index);
+        let args = install_args(&request.kind, &request.plan.version, &tools)?;
+        self.run_tools(request, log, &args, |line| {
+            if let Some(next) = line.strip_prefix("== ").and_then(|name| steps.iter().position(|s| s == name)) {
+                self.reach(request, next);
+            }
+        })?;
+        let next = steps.iter().rposition(|s| TOOLS.contains(&s.as_str())).unwrap_or(index) + 1;
+        self.reach(request, next);
+        Ok(())
+    }
+
+    /// 執行安裝腳本，失敗時附上最後的錯誤訊息
+    fn run_tools(&self, request: &Request, log: &Log, args: &[&str], mut each: impl FnMut(&str)) -> Outcome<()> {
+        let (mut error, mut last) = (None, String::new());
+        let code = self.unattended(log, &request.name, args, &request.password, |line| {
+            each(line);
+            if looks_like_error(line) {
+                error = Some(line.trim().to_owned());
+            }
+            last = line.trim().to_owned();
+        })?;
+        match code {
+            0 => Ok(()),
+            CHANGED if request.kind == "update" => Err(Fault::new("changed", request.plan.version.clone())),
+            _ => Err(Fault::new("failed", error.unwrap_or(last))),
+        }
+    }
+
+    /// 選填項目失敗時不影響環境，列出後繼續
+    fn extras(&self, request: &Request, log: &Log) -> Outcome<()> {
+        let plan = &request.plan;
+        let restored = self.job().is_some_and(|j| j.restored);
+        self.change(|job| job.warnings = standing(&job.warnings, restored));
+        let warn = |code: &str, result: Outcome<()>| match result {
+            Err(fault) if fault.code == "stopped" => Err(fault),
+            Err(fault) => {
+                self.write(log, &format!("ERROR  {code}: {}", fault.detail));
+                self.change(|job| job.warnings.push(code.to_owned()));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        };
+        if !plan.archive.is_empty() && !restored {
+            match self.import(log, &request.name, &plan.archive, &request.archive_password, &["--yes"]) {
+                Ok((code, last)) => {
+                    if code != 0 {
+                        warn("partial", Err(Fault::new("skipped", last)))?;
+                    }
+                    self.change(|job| job.restored = true);
+                    self.remember(request);
+                }
+                Err(fault) => warn("archive", Err(fault))?,
+            }
+        }
+        if plan.ssh {
+            let result = self.unattended(log, &request.name, &[OUTPOST, "import-ssh", "--yes"], "", |_| {});
+            warn("ssh", result.and_then(|code| if code == 0 { Ok(()) } else { Err(Fault::new("failed", "")) }))?;
+        }
+        for (key, value) in [("user.name", &plan.git_name), ("user.email", &plan.git_email)] {
+            if !value.is_empty() {
+                let args = ["-d", &request.name, "--exec", "git", "config", "--global", key, value];
+                warn("identity", self.check(log, wsl::wsl(&args), &[]))?;
+            }
+        }
+        if plan.font {
+            warn("nerd", self.install_font(log))?;
+        }
+        Ok(())
+    }
+
+    fn install_font(&self, log: &Log) -> Outcome<()> {
+        let folder = fonts::folder();
+        if fonts::installed(&folder) {
+            self.write(log, "✓ Nerd Font");
+            return Ok(());
+        }
+        let work = std::env::temp_dir().join(format!("outpost-font-{}", now()));
+        std::fs::create_dir(&work)?;
+        let result = self.fetch_font(log, &work).and_then(|()| Ok(fonts::register(&work, &folder)?));
+        let _ = std::fs::remove_dir_all(&work);
+        result
+    }
+
+    fn fetch_font(&self, log: &Log, work: &Path) -> Outcome<()> {
+        let archive = work.join("font.zip");
+        self.check(log, wsl::system("curl.exe", &["-fsSL", "--retry", "3", "-o"], &[&archive, Path::new(fonts::url())]), &[])?;
+        if !fonts::verify(&archive)? {
+            return Err(Fault::new("failed", "SHA256"));
+        }
+        self.check(log, wsl::system("tar.exe", &["-xf"], &[&archive, Path::new("-C"), work]), &[])
+    }
+
+    /// 選的工具都完整才算完成。還原的設定可能要求新的目錄，所以缺少的步驟先補裝
+    fn verify(&self, request: &Request, log: &Log) -> Outcome<()> {
+        let steps = self.job().map(|j| j.steps).unwrap_or_default();
+        let missing = || {
+            if request.kind == "create" {
+                self.check(log, wsl::wsl(&["--terminate", &request.name]), &[])?;
+            }
+            let status = self.query(&request.name, &["status"])?;
+            let missing: Vec<_> = steps.iter().filter(|s| status["steps"][s.as_str()]["state"] == "missing").cloned().collect();
+            if missing.is_empty() {
+                self.write(log, "✓ All selected tools are complete");
+                let distro = wsl::find(&request.name).ok_or_else(|| Fault::new("gone", ""))?;
+                let version = status["version"].as_str().map(str::to_owned);
+                self.store.update(&distro.guid, |r| r.version = version)?;
+            } else {
+                self.write(log, &format!("WARN   Incomplete: {}", missing.join(", ")));
+            }
+            Ok(missing)
+        };
+        settle(missing, |tools| self.run_tools(request, log, &[INSTALL, "--only", tools], |_| {}))
+    }
+
+    fn conclude(&self, result: Outcome<()>, log: &Log) {
+        // 版本要重新確認時，沒有可以繼續的工作
+        let finished = result.as_ref().map_or_else(|fault| fault.code == "changed", |()| true);
+        let (state, error) = match result {
+            Ok(()) => ("done", None),
+            Err(fault) if fault.code == "stopped" => ("stopped", None),
+            Err(Fault { code: "failed" | "system", detail }) => ("failed", Some(detail)),
+            Err(fault) => ("failed", Some(format!("{}:{}", fault.code, fault.detail))),
+        };
+        if state == "stopped" {
+            self.write(log, "WARN   Stopped by user");
+        }
+        log.end(state);
+        if finished && let Some(distro) = self.job().and_then(|j| wsl::find(&j.name)) {
+            let _ = self.store.update(&distro.guid, |r| r.partial = None);
+        }
+        self.logs.app(&format!("INFO   Job {state}: {}", log.id));
+        // 只有失敗時可以直接重試，其他情況用不到密碼
+        if state != "failed"
+            && let Some(active) = self.active.lock().unwrap().as_mut()
+        {
+            active.request.password.clear();
+            active.request.archive_password.clear();
+        }
+        self.change(|job| {
+            job.state = state;
+            job.error = error;
+            job.finished = Some(now());
+        });
+    }
+
+    /// 停止目前的工作並清掉它；已完成的步驟留在紀錄裡。回傳時工作已經結束
+    pub fn stop(&self) {
+        if self.busy() == Some("job") {
+            self.stopping.store(true, Ordering::SeqCst);
+            // 建立 WSL 時沒有可以通知的對象，直接結束 wsl.exe
+            let graceful = self.input.lock().unwrap().take().is_some();
+            let limit = Instant::now() + Duration::from_secs(if graceful { 30 } else { 0 });
+            while self.busy().is_some() {
+                if Instant::now() > limit
+                    && let Some(child) = self.child.lock().unwrap().as_mut()
+                {
+                    let _ = child.kill();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.active.lock().unwrap().take();
+    }
+
+    /// 執行 outpost 並解析最後一行的 JSON
+    pub fn query(&self, name: &str, args: &[&str]) -> Outcome<Value> {
+        self.ask(name, &[&[OUTPOST], args].concat())
+    }
+
+    fn ask(&self, name: &str, args: &[&str]) -> Outcome<Value> {
+        let input = wsl::python_input(EXEC, json!({ "args": args, "env": { "OUTPOST_REPO": self.repo } }));
+        let mut child = wsl::python(name, false).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        child.stdin.take().map_or(Ok(()), |mut s| s.write_all(&input))?;
+        let output = child.wait_with_output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let value = text.lines().last().and_then(|l| serde_json::from_str(l).ok());
+        value.filter(|_| output.status.success()).ok_or_else(|| {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            self.logs.app(&format!("ERROR  {name}: {args:?}: {detail}"));
+            Fault::new("query", detail)
+        })
+    }
+
+    fn recorded<T>(&self, kind: &'static str, name: &str, work: impl FnOnce(&Log) -> Outcome<T>) -> Outcome<T> {
+        let _busy = self.begin(kind)?;
+        let log = self.logs.create(kind, name)?;
+        let result = work(&log);
+        if let Err(fault) = &result {
+            self.write(&log, &format!("ERROR  {}: {}", fault.code, fault.detail));
+        }
+        log.end(if result.is_ok() { "done" } else { "failed" });
+        result
+    }
+
+    fn linux_file(&self, name: &str, action: &str, path: &str) -> Outcome<(Child, ChildStdin)> {
+        let mut child = wsl::python(name, false).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut stdin = child.stdin.take().ok_or_else(|| Fault::new("system", ""))?;
+        stdin.write_all(&wsl::python_input(FILE, json!({ "action": action, "path": path })))?;
+        Ok((child, stdin))
+    }
+
+    fn drop_file(&self, name: &str, path: &str) {
+        if let Ok((mut child, stdin)) = self.linux_file(name, "drop", path) {
+            drop(stdin);
+            let _ = child.wait();
+        }
+    }
+
+    /// 回傳略過的項目
+    pub fn export(&self, name: &str, target: &Path, options: &[String], password: &str) -> Outcome<Vec<String>> {
+        if target.exists() {
+            return Err(Fault::new("exists", target.display().to_string()));
+        }
+        if !target.parent().is_some_and(Path::is_dir) {
+            return Err(Fault::new("folder", target.display().to_string()));
+        }
+        self.recorded("backup", name, |log| {
+            let (mut child, stdin) = self.linux_file(name, "put", "")?;
+            drop(stdin);
+            let mut path = String::new();
+            child.stdout.take().map_or(Ok(0), |mut s| s.read_to_string(&mut path))?;
+            child.wait()?;
+            let path = path.trim();
+            // 先刪掉剛才建立的空檔案，outpost export 才不會詢問要不要取代
+            self.drop_file(name, path);
+            let mut args = vec![OUTPOST, "export", path];
+            args.extend(options.iter().map(String::as_str));
+            let (mut last, mut left) = (String::new(), Vec::new());
+            let code = self.unattended(log, name, &args, password, |l| {
+                left.extend(skipped(l));
+                last = l.to_owned();
+            });
+            let result = code.and_then(|code| if code == 0 { Ok(()) } else { Err(Fault::new("failed", last)) });
+            let result = result.and_then(|()| self.download(name, path, target));
+            self.drop_file(name, path);
+            result?;
+            self.write(log, &format!("✓ {}", target.display()));
+            let distro = wsl::find(name).ok_or_else(|| Fault::new("gone", name))?;
+            self.store.update(&distro.guid, |r| r.last_backup = Some(now()))?;
+            Ok(left)
+        })
+    }
+
+    fn download(&self, name: &str, path: &str, target: &Path) -> Outcome<()> {
+        let (mut child, stdin) = self.linux_file(name, "get", path)?;
+        drop(stdin);
+        save(target, |file| {
+            let size = child.stdout.take().map_or(Ok(0), |mut s| io::copy(&mut s, file))?;
+            Ok(child.wait()?.success() && size > 0)
+        })
+    }
+
+    /// 把 Windows 的匯出檔送進 WSL 再還原，隨身碟與網路磁碟上的檔案也能用。
+    /// 回傳結束碼與最後一行輸出；有項目略過時結束碼是 1，其他檔案已經還原
+    fn import(&self, log: &Log, name: &str, source: &str, password: &str, options: &[&str]) -> Outcome<(i32, String)> {
+        let mut file = File::open(source).map_err(|e| Fault::new("file", e.to_string()))?;
+        let (mut child, mut stdin) = self.linux_file(name, "put", "")?;
+        io::copy(&mut file, &mut stdin)?;
+        drop(stdin);
+        let mut path = String::new();
+        child.stdout.take().map_or(Ok(0), |mut s| s.read_to_string(&mut path))?;
+        child.wait()?;
+        let path = path.trim();
+        let mut last = String::new();
+        let mut wrong = false;
+        let args = [&[OUTPOST, "import", path], options].concat();
+        let code = self.unattended(log, name, &args, password, |line| {
+            wrong |= line.contains("incorrect passphrase");
+            last = line.to_owned();
+        });
+        self.drop_file(name, path);
+        match code? {
+            0 => Ok((0, last)),
+            _ if wrong => Err(Fault::new("password", "")),
+            1 if last.starts_with("還原完成") || last.starts_with('{') => Ok((1, last)),
+            CHANGED => Err(Fault::new("changed", "")),
+            _ => Err(Fault::new("failed", last)),
+        }
+    }
+
+    pub fn preview(&self, name: &str, source: &str, password: &str) -> Outcome<Value> {
+        let _busy = self.begin("restore")?;
+        let log = self.logs.create("preview", name)?;
+        let result = self.import(&log, name, source, password, &["--list"]);
+        log.end(if result.is_ok() { "done" } else { "failed" });
+        parse(&result?.1)
+    }
+
+    /// 變更和預覽時不同就不還原。回傳實際新增、取代與略過的數量，以及原檔保留的位置
+    pub fn restore(&self, name: &str, source: &str, password: &str, plan: &str) -> Outcome<Value> {
+        self.recorded("restore", name, |log| parse(&self.import(log, name, source, password, &["--plan", plan])?.1))
+    }
+
+    /// 可以清理的項目；無法使用 Docker 時有 reason 與 detail
+    pub fn docker_list(&self, name: &str) -> Outcome<Value> {
+        self.ask(name, &[DOCKER, "list"])
+    }
+
+    /// 刪除選取的項目。部分失敗時仍回傳結果，原因在日誌裡
+    pub fn docker_clean(&self, name: &str, keys: &[String]) -> Outcome<Value> {
+        self.recorded("docker", name, |log| {
+            let args: Vec<_> = [DOCKER, "remove"].into_iter().chain(keys.iter().map(String::as_str)).collect();
+            let input = wsl::python_input(EXEC, json!({ "args": args, "env": {} }));
+            let mut last = String::new();
+            self.run(log, wsl::python(name, false), &input, false, |l| last = l.to_owned())?;
+            if last.starts_with('{') { parse(&last) } else { Err(Fault::new("failed", last)) }
+        })
+    }
+
+    /// sparse 是使用者確認時的模式；兩種模式的影響不同，已經改變時不執行
+    pub fn compact(&self, name: &str, sparse: bool) -> Outcome<()> {
+        self.recorded("compact", name, |log| {
+            let distro = wsl::find(name).ok_or_else(|| Fault::new("gone", name))?;
+            if is_sparse(&distro.disk)? != sparse {
+                return Err(Fault::new("mode", ""));
+            }
+            // 稀疏的虛擬硬碟不能壓縮，改為釋放沒有使用的空間
+            if sparse {
+                return self.check(log, wsl::wsl(&["-d", name, "-u", "root", "--exec", "/usr/sbin/fstrim", "-v", "/"]), &[]);
+            }
+            if !wsl::output(&["--help"]).contains("--compact") {
+                return Err(Fault::new("old", ""));
+            }
+            self.check(log, wsl::wsl(&["--manage", name, "--compact"]), &[])?;
+            let writable = self.check(log, wsl::wsl(&["-d", name, "-u", "root", "--exec", "test", "-w", "/"]), &[]);
+            writable.map_err(|fault| Fault::new("readonly", fault.detail))
+        })
+    }
+}
+
+/// version 是更新時確認過的版本；沒有 --to 時，outpost update 採用最新版
+fn install_args<'a>(kind: &str, version: &'a str, tools: &'a str) -> Outcome<Vec<&'a str>> {
+    match kind {
+        "tool" => Ok(vec![INSTALL, "--only", tools]),
+        "update" if version.is_empty() => Err(Fault::new("changed", "")),
+        "update" => Ok(vec![OUTPOST, "update", "--to", version, "--only", tools]),
+        _ => Ok(vec![OUTPOST, "update", "--only", tools]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(tools: &[&str]) -> Plan {
+        Plan { tools: tools.iter().map(|t| (*t).to_owned()).collect(), ..Plan::default() }
+    }
+
+    #[test]
+    fn steps_follow_install_order_and_include_required() {
+        assert_eq!(
+            plan_steps("create", &plan(&["docker", "java"])).join(","),
+            "setup,user,download,base,cli,git,java,sync,shell,docker,restart"
+        );
+        assert_eq!(plan_steps("update", &plan(&["python"])).join(","), "download,python,check");
+        assert_eq!(plan_steps("tool", &plan(&["docker"])).join(","), "docker,check");
+        let extras = Plan { ssh: true, ..plan(&[]) };
+        assert!(plan_steps("create", &extras).ends_with(&["extras".into(), "restart".into()]));
+    }
+
+    #[test]
+    fn repairs_missing_tools_once_before_failing() {
+        let run = |rounds: &[&[&str]]| {
+            let rounds: Vec<Vec<String>> = rounds.iter().map(|r| r.iter().map(|t| (*t).to_owned()).collect()).collect();
+            let (rounds, repaired) = (Mutex::new(rounds.into_iter()), Mutex::new(Vec::new()));
+            let result = settle(
+                || Ok(rounds.lock().unwrap().next().expect("多檢查了一次")),
+                |tools| {
+                    repaired.lock().unwrap().push(tools.to_owned());
+                    Ok(())
+                },
+            );
+            (result.map_err(|f| format!("{}:{}", f.code, f.detail)), repaired.into_inner().unwrap())
+        };
+        assert_eq!(run(&[&[]]), (Ok(()), vec![]));
+        assert_eq!(run(&[&["shell", "docker"], &[]]), (Ok(()), vec!["shell,docker".into()]));
+        assert_eq!(run(&[&["shell"], &["shell"]]), (Err("incomplete:shell".into()), vec!["shell".into()]));
+        let failed = settle(|| Ok(vec!["shell".into()]), |_| Err(Fault::new("failed", "E: x")));
+        assert_eq!(failed.unwrap_err().detail, "E: x");
+    }
+
+    #[test]
+    fn stopping_removes_only_what_is_still_being_created() {
+        let distro = |wsl2| Distro { guid: "{a}".into(), name: "dev".into(), disk: "ext4.vhdx".into(), wsl2 };
+        fn stopped<T>() -> Outcome<T> {
+            Err(Fault::new("stopped", ""))
+        }
+        let run = |found, created: Outcome<Distro>, converted: Outcome<()>| {
+            let calls = Mutex::new(Vec::new());
+            let call = |name| calls.lock().unwrap().push(name);
+            let create = || {
+                call("create");
+                created
+            };
+            let convert = |_: &Distro| {
+                call("convert");
+                converted
+            };
+            let result = establish(found, create, convert, || call("discard")).map_err(|f| f.code);
+            (result, calls.into_inner().unwrap().join(","))
+        };
+        assert_eq!(run(None, Ok(distro(true)), Ok(())), (Ok(()), "create".into()));
+        assert_eq!(run(None, stopped(), Ok(())), (Err("stopped"), "create,discard".into()));
+        assert_eq!(run(None, Err(Fault::new("failed", "")), Ok(())), (Err("failed"), "create".into()));
+        // 首次轉換，以及重試或從首頁繼續
+        for (found, created, before) in [(None, Ok(distro(false)), "create,"), (Some(distro(false)), stopped(), "")] {
+            assert_eq!(run(found, created, stopped()), (Err("stopped"), format!("{before}convert")));
+        }
+        assert_eq!(run(Some(distro(true)), stopped(), stopped()), (Ok(()), String::new()));
+    }
+
+    #[test]
+    fn continues_only_its_own_unconverted_environment() {
+        let record = |kind: &str, step: &str| {
+            Some(Record { partial: Some(Partial { kind: kind.into(), step: step.into(), ..Partial::default() }), ..Record::default() })
+        };
+        assert!(unconverted(record("create", "setup")));
+        assert!(!unconverted(record("create", "user")) && !unconverted(record("update", "setup")));
+        assert!(!unconverted(Some(Record::default())) && !unconverted(None));
+    }
+
+    #[test]
+    fn partial_restore_is_still_reported_after_continuing() {
+        let warnings = ["partial", "ssh"].map(str::to_owned);
+        assert_eq!(standing(&warnings, true), ["partial"]);
+        assert!(standing(&["archive".to_owned()], false).is_empty());
+    }
+
+    #[test]
+    fn finds_items_left_out_of_the_backup() {
+        assert_eq!(skipped("  略過 ~/a：b：不存在").as_deref(), Some("~/a：b"));
+        assert_eq!(skipped("  略過 ~/.ssh/config：在 ~/.ssh 裡，需要時加上 --with-ssh").as_deref(), Some("~/.ssh/config"));
+        assert_eq!(skipped("  ~/scripts"), None);
+        let script = include_str!("../../../lib/outpost");
+        assert_eq!(script.matches("  略過 {display(path)}：").count(), 2);
+    }
+
+    #[test]
+    fn resumes_with_remaining_tools_only() {
+        let steps = plan_steps("create", &plan(&["java", "docker"]));
+        let java = steps.iter().position(|s| s == "java").unwrap();
+        assert_eq!(remaining_tools(&steps, java), "java,sync,shell,docker");
+        assert_eq!(remaining_tools(&steps, 2), "base,cli,git,java,sync,shell,docker");
+    }
+
+    #[test]
+    fn updates_only_to_a_confirmed_version() {
+        // 紀錄沒有 version 時是空字串
+        let old: Plan = serde_json::from_str(r#"{ "tools": ["node"] }"#).unwrap();
+        assert_eq!(install_args("update", &old.version, "node").unwrap_err().code, "changed");
+        assert_eq!(install_args("update", "v1.1.0", "node").unwrap(), [OUTPOST, "update", "--to", "v1.1.0", "--only", "node"]);
+        assert_eq!(install_args("create", "", "node").unwrap(), [OUTPOST, "update", "--only", "node"]);
+    }
+
+    #[test]
+    fn splits_lines_on_carriage_return() {
+        let lines = Mutex::new(Vec::new());
+        split_lines("a\rb\r\n\r\n[=  5.0% ]\r中文".as_bytes(), |l| lines.lock().unwrap().push(l));
+        assert_eq!(*lines.lock().unwrap(), ["a", "b", "中文"]);
+    }
+
+    #[test]
+    fn step_names_match_install_script() {
+        let script = include_str!("../../../scripts/install.sh");
+        assert!(script.contains(&format!("STEPS=({})", TOOLS.join(" "))));
+    }
+
+    #[test]
+    fn save_leaves_other_files_alone() {
+        let folder = std::env::temp_dir().join(format!("outpost-save-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let target = folder.join("backup.age");
+        let other = folder.join("backup.age.new");
+        std::fs::write(&other, "mine").unwrap();
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        let write = |text: &'static str, complete| move |f: &mut File| f.write_all(text.as_bytes()).map(|()| complete);
+
+        assert!(save(&target, write("half", false)).is_err());
+        assert!(save(&target, |_| Err(io::Error::other("x"))).is_err());
+        assert_eq!((files(), target.exists()), (1, false));
+        // 傳輸期間出現同名檔案
+        let appeared = save(&target, |_| std::fs::write(&target, "theirs").map(|()| true));
+        assert_eq!((appeared.unwrap_err().code, std::fs::read_to_string(&target).unwrap().as_str()), ("exists", "theirs"));
+        std::fs::remove_file(&target).unwrap();
+        save(&target, write("backup", true)).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "backup");
+        assert_eq!((files(), std::fs::read_to_string(&other).unwrap().as_str()), (2, "mine"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn finds_error_lines() {
+        assert!(looks_like_error("   ✗ 失敗：apt-get") && looks_like_error("E: Unable") && looks_like_error("curl: (28) x"));
+        assert!(!looks_like_error("   安裝 error-page"));
+    }
+}

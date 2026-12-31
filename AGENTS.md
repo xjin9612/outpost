@@ -25,10 +25,12 @@ outpost 是公開的通用專案，使用者可能是同事、陌生人，或自
 |---|---|
 | 每次修改 | `shellcheck scripts/install.sh scripts/lib/*.sh scripts/steps/*.sh tests/*.sh lib/open lib/cf`、`tests/test_tools.py` |
 | 改到 `windows/` | `tests/test_windows.ps1`，在 Windows PowerShell 5.1 執行 |
+| 改到 `desktop/` | `npm run build`、`tests/test_desktop.py`，以及 `cargo fmt --check`、`cargo clippy`、`cargo test`（在 Windows 執行） |
 | 改到安裝步驟、版本或設定檔 | `tests/run.sh`，在 Docker 容器執行 |
 
 - 不要在開發用的 WSL 執行 `install.sh` 來測試，它會改動系統與 `~/.bashrc`。
 - 新增指令時，同時加進 `tests/smoke.sh`。
+- 新增安裝步驟時，同時加進 `desktop/src/app.ts`、`desktop/src-tauri/src/engine.rs` 的步驟清單與語言檔。
 
 ## 文件
 

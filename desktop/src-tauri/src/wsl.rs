@@ -1,0 +1,136 @@
+//! 呼叫 wsl.exe，以及讀取 WSL 在登錄機碼的設定。
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use winreg::RegKey;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
+/// `wsl --install` 的 --name 與 --location 從這一版開始支援
+const MINIMUM: [u32; 3] = [2, 4, 4];
+/// Flags 的這個位元表示 WSL 2
+const FLAG_WSL2: u32 = 8;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct Distro {
+    pub guid: String,
+    pub name: String,
+    pub disk: PathBuf,
+    pub wsl2: bool,
+}
+
+pub fn hidden(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
+    command
+}
+
+/// Windows 內建的程式，指定完整路徑才不會執行到同名的其他程式
+pub fn system(program: &str, options: &[&str], paths: &[&Path]) -> Command {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut command = hidden(PathBuf::from(root).join("System32").join(program));
+    command.args(options).args(paths);
+    command
+}
+
+fn program() -> PathBuf {
+    let folder = std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+    PathBuf::from(folder).join(r"WSL\wsl.exe")
+}
+
+pub fn wsl(args: &[&str]) -> Command {
+    let mut command = hidden(program());
+    command.args(args).env("WSL_UTF8", "1");
+    command
+}
+
+/// 在 Linux 執行 Python 程式碼。程式碼與參數（可能含密碼）都從標準輸入的第一行傳入，不出現在指令列。
+pub fn python(distro: &str, root: bool) -> Command {
+    const BOOT: &str = "import json,sys;j=json.loads(sys.stdin.buffer.readline());exec(j.pop('code'),{'j':j})";
+    let mut args = vec!["-d", distro];
+    if root {
+        args.extend(["-u", "root"]);
+    }
+    args.extend(["--cd", "~", "--exec", "python3", "-c", BOOT]);
+    let mut command = wsl(&args);
+    command.stdin(Stdio::piped());
+    command
+}
+
+pub fn python_input(code: &str, mut data: Value) -> Vec<u8> {
+    data["code"] = json!(code);
+    let mut line = data.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+pub fn parse_version(text: &str) -> Option<[u32; 3]> {
+    // 訊息文字隨 Windows 顯示語言改變，只取第一行的數字
+    let line = text.lines().next()?;
+    let start = line.find(|c: char| c.is_ascii_digit())?;
+    let mut parts = line[start..].split('.').map(|p| p.trim().parse().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
+}
+
+pub fn output(args: &[&str]) -> String {
+    wsl(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// ok、old 或 missing
+pub fn state() -> &'static str {
+    // 沒有安裝 WSL 時，Windows 內建的 wsl.exe 會等待按鍵並開始安裝，所以先確認程式存在才呼叫
+    if program().exists() {
+        return if parse_version(&output(&["--version"])) >= Some(MINIMUM) { "ok" } else { "old" };
+    }
+    let services = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Services");
+    let old = services.is_ok_and(|k| ["LxssManager", "WSLService"].iter().any(|s| k.open_subkey(s).is_ok()));
+    if old { "old" } else { "missing" }
+}
+
+pub fn distros() -> Vec<Distro> {
+    let Ok(root) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(LXSS) else { return Vec::new() };
+    root.enum_keys()
+        .flatten()
+        .filter_map(|guid| {
+            let key = root.open_subkey(&guid).ok()?;
+            let base: String = key.get_value("BasePath").ok()?;
+            let file: String = key.get_value("VhdFileName").unwrap_or_else(|_| "ext4.vhdx".into());
+            Some(Distro {
+                name: key.get_value("DistributionName").ok()?,
+                disk: PathBuf::from(base.strip_prefix(r"\\?\").unwrap_or(&base)).join(file),
+                wsl2: key.get_value("Flags").unwrap_or(FLAG_WSL2) & FLAG_WSL2 != 0,
+                guid,
+            })
+        })
+        .collect()
+}
+
+pub fn find(name: &str) -> Option<Distro> {
+    distros().into_iter().find(|d| d.name.eq_ignore_ascii_case(name))
+}
+
+pub fn running() -> HashSet<String> {
+    output(&["--list", "--running", "--quiet"]).lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_ignores_display_language() {
+        assert_eq!(parse_version("WSL version: 2.4.13.0\nKernel version: 5.1.2"), Some([2, 4, 13]));
+        assert_eq!(parse_version("WSL 版本： 3.0.5.0\r\n"), Some([3, 0, 5]));
+        assert_eq!(parse_version("Invalid command line option: --version"), None);
+        assert!(parse_version("x 2.4.3.0") < Some(MINIMUM) && None < Some(MINIMUM));
+    }
+
+    #[test]
+    fn python_input_is_one_line() {
+        let line = python_input("a\nb", json!({ "password": "p\"\n" }));
+        assert_eq!(line.iter().filter(|b| **b == b'\n').count(), 1);
+        assert_eq!(serde_json::from_slice::<Value>(&line).unwrap()["code"], "a\nb");
+    }
+}

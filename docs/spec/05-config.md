@@ -62,7 +62,7 @@ flowchart TD
 
 ## 清理 Docker
 
-`outpost-docker` 列出 Docker 占用的空間並清理。Docker Desktop 提供的 `docker` 也能使用。
+`outpost-docker` 列出 Docker 占用的空間並清理。Docker Desktop 提供的 `docker` 也能使用。桌面版的「清理 Docker」使用同一個指令。
 
 | 指令 | 作用 |
 |---|---|

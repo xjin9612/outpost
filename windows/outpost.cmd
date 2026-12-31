@@ -105,6 +105,13 @@ function Invoke-Wsl([string]$Failure, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw $Failure }
 }
 
+# 桌面版依這個檔案認得由 outpost 建立的 WSL，檔名是 WSL 在登錄機碼的識別碼
+function Register-Environment($Key) {
+    $folder = Join-Path $env:LOCALAPPDATA 'outpost\environments'
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    [IO.File]::WriteAllText((Join-Path $folder "$($Key.PSChildName).json"), '{}')
+}
+
 function Import-Backup([string]$Name, [string]$Path) {
     $copy = $null
     try {
@@ -204,6 +211,7 @@ function Install-Outpost {
     Invoke-Wsl $resume @('-d', $name, '--cd', '~', '--exec', 'bash', '-c', "git clone --quiet '$Repo' $Source")
     Invoke-Wsl $resume @('-d', $name, '--cd', '~', '--exec', 'bash', '-c', "OUTPOST_REPO='$Repo' $Source/lib/outpost update")
 
+    Register-Environment $key
 
     $unfinished = @()
     if ($backup) {

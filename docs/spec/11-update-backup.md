@@ -74,7 +74,7 @@ exclude = ["node_modules", "target", "*.log"]
 
 ## 以 JSON 輸出
 
-供其他程式使用：
+供 [桌面版](12-desktop.md) 與其他程式使用：
 
 | 指令 | 內容 |
 |---|---|

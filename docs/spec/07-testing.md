@@ -6,6 +6,7 @@
 | 安裝測試 | 在乾淨的 `ubuntu:26.04` 容器執行以下項目 | `tests/run.sh`，需要 Docker |
 | 冒煙測試 | 逐一確認指令、版本與設定 | `bash -lic tests/smoke.sh`，安裝後的 WSL 也能執行；只用在剛完成的完整安裝：用過 `--skip`、改過預設版本或保留既有工具時，會列為失敗，改用 `outpost status` 檢查；沒有安裝 docker 時略過 |
 | Windows 測試 | `outpost.cmd` 的輸入檢查、WSL 狀態判斷、傳給 `wsl.exe` 的參數與各步驟失敗時的處理、`compact.ps1` 的確認流程；以替身執行，不動到真正的 WSL | `tests/test_windows.ps1`，在 Windows PowerShell 5.1 執行 |
+| 桌面版測試 | 介面與 Rust，見 [12-desktop.md](12-desktop.md#開發) | `tests/test_desktop.py`、`cargo test` |
 | 靜態檢查 | shell 腳本沒有警告 | `shellcheck` |
 
 安裝測試依序確認：
