@@ -57,6 +57,8 @@ let plan = emptyPlan();
 let page: Page = 'basic';
 let reached = 0;
 let job: Job | null = null;
+/** Ubuntu 已下載的位元組；沒有在下載時是 null */
+let downloaded: number | null = null;
 let lines: string[] = [];
 let logOpen = false;
 let status: Status | null = null;
@@ -231,6 +233,7 @@ function currentTask(active: Job): string {
   const step = active.steps[active.index] ?? '';
   if (active.state === 'done') return t(active.kind === 'create' ? 'finished' : 'updated');
   if (active.state === 'failed') return t('paused', { step: name(step) });
+  if (step === 'setup' && downloaded !== null) return t('doUbuntu');
   const key = `do${capital(step)}`;
   return has(key) ? t(key) : t('doing', { tool: name(step) });
 }
@@ -250,16 +253,25 @@ function problem(error: string): string {
     ${code === 'changed' ? '' : `<p>${t('kept')}</p>`}</div>`;
 }
 
-const elapsed = (active: Job) => t('elapsed', { time: duration((active.finished ?? Date.now()) - active.started) });
+const downloadSize = () => (downloaded === null ? '' : t('downloadSize', { size: size(downloaded) }));
+
+const stepCount = ({ index, steps }: Job) => t('stepCount', { done: num(index), total: num(steps.length) });
+
+function elapsed(active: Job): string {
+  const time = t('elapsed', { time: duration((active.finished ?? Date.now()) - active.started) });
+  return active.state === 'done' ? time : `${stepCount(active)} · ${time}`;
+}
 
 function headline(active: Job): string {
   const { state } = active;
   const symbol = state === 'done' ? 'circle' : state === 'failed' ? 'warn' : 'package';
   const items = [...new Set(active.warnings)].map(w => `<p>${esc(name(`warn_${w}`))}</p>`).join('');
   const warnings = items && `<div class="problem"><p>${t('warningTitle')}</p>${items}</div>`;
-  const detail = state === 'failed' ? problem(active.error ?? '') : state === 'done' ? `<p>${esc(t('ready', { name: active.name }))}</p>${warnings}` : '';
+  const detail = state === 'failed' ? problem(active.error ?? '') : state === 'done' ? `<p>${esc(t('ready', { name: active.name }))}</p>${warnings}`
+    : downloaded === null ? '' : `<p id="downloaded">${downloadSize()}</p>`;
+  const bar = state === 'done' ? '' : `<progress max="${active.steps.length}" value="${active.index}" aria-label="${stepCount(active)}"></progress>`;
   return `<div class="status ${state}">${icon(symbol)}${t(state)}</div><h2 aria-live="polite">${esc(currentTask(active))}</h2>
-    <p id="elapsed">${elapsed(active)}</p>${detail}`;
+    <p id="elapsed">${elapsed(active)}</p>${bar}${detail}`;
 }
 
 function jobActions(active: Job): string {
@@ -709,6 +721,13 @@ async function watch() {
       recordLines.push(line);
       $<CurioTerminal>('curio-terminal')?.write(line);
     }
+  });
+  await listen<number | null>('downloaded', bytes => {
+    const toggled = (bytes === null) !== (downloaded === null);
+    downloaded = bytes;
+    const text = $('#downloaded');
+    if (toggled) paintJob();
+    else if (text) text.textContent = downloadSize();
   });
   await listen<string>('closing', what => (what === 'job' ? askStop(true) : blockClose()));
 }

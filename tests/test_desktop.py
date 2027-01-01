@@ -321,6 +321,10 @@ class DesktopTest(unittest.TestCase):
         page = self.start()
         self.send(page, index=8)
         expect(page.locator("#headline")).to_contain_text("Java")
+        bar = page.get_by_role("progressbar", name="已完成 8 / 16 步")
+        self.assertEqual(bar.evaluate("e => e.position"), 0.5)
+        page.wait_for_timeout(1100)
+        expect(page.locator("#elapsed")).to_contain_text("已完成 8 / 16 步")
         self.click(page, "toggleLog")
         page.evaluate("window.send('line', { log: '1-create-dev.log', line: '10:00:00  hello' })")
         expect(page.locator("curio-logs")).to_contain_text("hello")
@@ -332,8 +336,22 @@ class DesktopTest(unittest.TestCase):
         expect(page.locator("#headline")).to_contain_text("Java, Docker")
         self.send(page, index=15, state="done", warnings=["ssh"], finished=5000)
         expect(page.locator("#headline")).to_contain_text("import-ssh")
+        expect(page.get_by_role("progressbar")).to_have_count(0)
         self.click(page, "leave")
         expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_ubuntu_download_is_visible(self):
+        page = self.start()
+        headline = page.locator("#headline")
+        self.send(page)
+        expect(headline).to_contain_text("正在建立 WSL 環境")
+        for megabytes in (0, 210):
+            page.evaluate("bytes => window.send('downloaded', bytes)", megabytes * 1024**2)
+            expect(headline).to_contain_text("正在下載 Ubuntu")
+            expect(headline).to_contain_text(re.compile(rf"已下載 {megabytes}\sMB"))
+        page.evaluate("window.send('downloaded', null)")
+        expect(headline).to_contain_text("正在建立 WSL 環境")
+        expect(headline).not_to_contain_text("已下載")
 
     def test_closing_window_explains_what_happens(self):
         page = self.start()

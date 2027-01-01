@@ -183,6 +183,7 @@ curio-tags{margin-top:16px}
 .timeline .failed i{border-color:currentColor}
 .job .scroller{display:flex;flex-direction:column;gap:20px}
 .jobtop{flex:1;min-height:160px}
+#headline{flex:1;min-width:0}
 .jobtop .machine{width:38%}
 .jobtop h2{margin:12px 0;font-size:24px;min-height:2.6em}
 .jobtop p{font-size:14px}
@@ -192,7 +193,11 @@ curio-tags{margin-top:16px}
 .job:not(.working) .jobtop{min-height:max-content}
 .problem{border-left:3px solid var(--curio-danger);padding-left:12px;margin-top:16px}
 .problem .line{gap:4px;justify-content:space-between}
-.problem p+p,#elapsed+p{margin-top:8px}
+.problem p+p,#elapsed+p,progress+p{margin-top:8px}
+progress{appearance:none;display:block;width:100%;height:8px;margin-top:12px;border:0;border-radius:4px;overflow:clip;background:var(--select)}
+progress::-webkit-progress-bar{background:transparent}
+progress::-webkit-progress-value{background:var(--pine)}
+.job.failed progress::-webkit-progress-value{background:var(--curio-danger)}
 curio-logs{margin-top:8px;--log-height:100%}
 /* 展開紀錄時，讓它填滿剩下的高度 */
 .scroller:has(curio-logs:not([hidden])) .jobtop{flex:none;min-height:0}
@@ -361,6 +366,7 @@ main:has(.wslconfig)~.message{bottom:112px}
 @media(forced-colors:active){
   .option input{appearance:auto}
   .option input:before{display:none}
+  progress{appearance:auto}
 }
 
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
