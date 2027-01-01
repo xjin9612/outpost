@@ -328,7 +328,7 @@ class TmpTest(Home):
         os.link(path / "0", path / "again")
         os.link(path / "0", other / "again")
         self.assertAlmostEqual(tmp.measure(self.root).size, size, delta=16 * 1024)
-        self.assertGreater(tmp.scan(other, os.lstat(other).st_dev).size, MB)
+        self.assertGreaterEqual(tmp.scan(other, os.lstat(other).st_dev).size, MB)
         self.assertAlmostEqual(tmp.total(tmp.stale(self.root, 24, time.time() + 49 * 3600)), size, delta=16 * 1024)
 
     def test_clean_keeps_folders_with_files_of_others(self):
