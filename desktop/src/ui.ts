@@ -22,7 +22,7 @@ export function button(action: string, label: string, options: ButtonOptions = {
 
 export const btn = (action: string, key: Key, options?: ButtonOptions) => button(action, t(key), options);
 export const primary = (action: string, key: Key, icon = '', cls = '') => btn(action, key, { icon, kind: 'primary', cls });
-export const small = (action: string, key: Key, icon: string) => btn(action, key, { icon, extra: `only title="${esc(t(key))}"` });
+export const small = (action: string, key: Key, icon: string, cls = '') => btn(action, key, { icon, cls, extra: `only title="${esc(t(key))}"` });
 
 interface NavOptions {
   note?: string;
@@ -42,7 +42,7 @@ export const context = (name: string) => `<span class="context">${icon('cube')}<
 /** 頁面標題，附上日誌與設定的按鈕 */
 export function heading(key: Key, extra = '', back = 'home'): string {
   const logs = key === 'logPage' ? '' : btn('logs', 'logPage', { icon: 'log', kind: 'quiet' });
-  const settings = key === 'settings' ? '' : small('settings', 'settings', 'settings');
+  const settings = key === 'settings' ? '' : small('settings', 'settings', 'settings', 'prefs');
   return `<div class="heading">${back ? small(back, 'back', 'back') : ''}<h1 tabindex="-1">${t(key)}</h1>${extra}${logs}${settings}</div>`;
 }
 export const note = (key: Key, name = 'info', data?: Record<string, string>) =>

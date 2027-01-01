@@ -496,8 +496,23 @@ function imageText(): string {
   return `<b tabindex="-1">${t('image')}</b><div><span>${text}</span>${action}</div>`;
 }
 
+/** 可以下載的桌面版新版，沒有時是空字串 */
+const newRelease = () => (installer !== null && newer(installer, about.version) ? installer : '');
+
+/** 有新版時在設定按鈕加上紅點 */
+function markSettings() {
+  const release = newRelease();
+  const label = release ? t('settingsNew', { v: release }) : t('settings');
+  const settings = $('.prefs');
+  if (!settings || settings.title === label) return;
+  settings.classList.toggle('new', release !== '');
+  settings.title = label;
+  settings.setAttribute('label', label);
+  settings.update();
+}
+
 function aboutText(): string {
-  const release = installer !== null && newer(installer, about.version) ? installer : '';
+  const release = newRelease();
   const action = release ? btn(`openWeb:${release}`, 'openRelease', { icon: 'download' }) : btn('openWeb', 'openProject', { icon: 'open' });
   return `<b>${t('about')}</b><div><span>outpost ${esc(about.version)}</span>${release ? `<small>${t('newApp', { v: release })}</small>` : ''}
     ${about.web ? action : ''}</div>`;
@@ -534,6 +549,7 @@ function render(focus?: 'heading' | 'section') {
   const main = $('main')!;
   main.innerHTML = drawn.html;
   restoreFields(main);
+  markSettings();
   // 路徑常比欄位長，停留時顯示完整內容
   for (const element of $$('.file curio-field')) element.title = form[element.id] ?? '';
   if (view === 'progress') {
@@ -709,6 +725,7 @@ async function fill(task: Load) {
 function home() {
   status = null;
   void go('home', readHome).then(checkLatest);
+  void checkInstaller();
 }
 
 /** 等待回應之後換到 target。正在看日誌或設定時，返回後才換 */
@@ -729,7 +746,12 @@ async function checkLatest() {
 
 async function checkInstaller() {
   installer = await api.installer();
-  if (view === 'settings') $<HTMLElement>('.about')!.innerHTML = aboutText();
+  markSettings();
+  const row = $<HTMLElement>('.about');
+  if (view !== 'settings' || !row) return;
+  const focused = row.contains(document.activeElement);
+  row.innerHTML = aboutText();
+  if (focused) row.querySelector<CurioElement>('curio-button')?.$('button')?.focus();
 }
 
 async function checkImage() {
