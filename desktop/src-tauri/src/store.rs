@@ -95,18 +95,29 @@ impl Store {
         names.filter_map(|n| n.strip_suffix(".json").map(str::to_owned)).filter(|n| n.starts_with('{')).collect()
     }
 
-    pub fn set_pending(&self, pending: Option<&Pending>) -> io::Result<()> {
-        match pending {
-            Some(value) => self.write("pending", value),
-            None => {
-                self.remove("pending");
-                Ok(())
-            }
-        }
+    /// 正在建立的 WSL，可能不只一個：程式被強制關閉後，Windows 仍在背景建立前一個
+    pub fn pending(&self) -> Vec<Pending> {
+        fs::read(self.file("pending")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
     }
 
-    pub fn pending(&self) -> Option<Pending> {
-        serde_json::from_slice(&fs::read(self.file("pending")).ok()?).ok()
+    pub fn set_pending(&self, pending: &[Pending]) -> io::Result<()> {
+        if pending.is_empty() {
+            self.remove("pending");
+            return Ok(());
+        }
+        self.write("pending", &pending)
+    }
+
+    pub fn add_pending(&self, pending: Pending) -> io::Result<()> {
+        let mut all = self.pending();
+        all.push(pending);
+        self.set_pending(&all)
+    }
+
+    pub fn drop_pending(&self, done: impl Fn(&Pending) -> bool) -> io::Result<()> {
+        let mut all = self.pending();
+        all.retain(|p| !done(p));
+        self.set_pending(&all)
     }
 }
 
@@ -121,16 +132,20 @@ mod tests {
         // outpost.cmd 只寫入空的物件
         fs::write(store.file("{a}"), "{}").unwrap();
         store.update("{a}", |r| r.last_backup = Some(5)).unwrap();
-        store.set_pending(Some(&Pending { at: 1, name: "x".into(), existing: vec![], partial: Partial::default() })).unwrap();
+        for (at, name) in [(1, "x"), (2, "y")] {
+            store.add_pending(Pending { at, name: name.into(), existing: vec![], partial: Partial::default() }).unwrap();
+        }
         assert_eq!(store.guids(), ["{a}"]);
         assert_eq!(store.get("{a}").unwrap().last_backup, Some(5));
         let partial = Partial { warnings: vec!["partial".into()], restored: true, ..Partial::default() };
         store.update("{a}", |r| r.partial = Some(partial)).unwrap();
         let partial = store.get("{a}").unwrap().partial.unwrap();
         assert_eq!((partial.warnings, partial.restored), (vec!["partial".into()], true));
-        assert_eq!(store.pending().unwrap().name, "x");
-        store.set_pending(None).unwrap();
-        assert!(store.pending().is_none());
+        // 第二個建立完成時，第一個的紀錄還在
+        store.drop_pending(|p| p.name == "y").unwrap();
+        assert_eq!(store.pending().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["x"]);
+        store.drop_pending(|p| p.name == "x").unwrap();
+        assert!(store.pending().is_empty() && !store.file("pending").exists());
         fs::remove_dir_all(folder).unwrap();
     }
 }

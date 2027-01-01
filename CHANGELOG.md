@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- When the app was closed by force while creating an environment, creating another one no longer makes it forget the first
+
 ## [1.1.0] - 2027-01-01
 
 ### Commands
