@@ -131,15 +131,20 @@ impl Logs {
         Ok(Log { id: id.into(), file: Mutex::new(file) })
     }
 
-    pub fn list(&self) -> Vec<Entry> {
+    /// active 是正在寫入的紀錄
+    pub fn list(&self, active: Option<&str>) -> Vec<Entry> {
         let files = self.files().into_iter();
         files
             .filter_map(|id| {
                 let text = String::from_utf8_lossy(&fs::read(self.folder.join(&id)).ok()?).into_owned();
-                let mut entry: Entry = serde_json::from_str(text.lines().next()?).ok()?;
-                // 沒有結果表示程式被強制關閉
-                let end = text.lines().last().and_then(|l| serde_json::from_str::<End>(l).ok());
+                let mut lines = text.lines();
+                let mut entry: Entry = serde_json::from_str(lines.next()?).ok()?;
+                // 第一行不是結果。沒有結果表示程式被強制關閉
+                let end = lines.last().and_then(|l| serde_json::from_str::<End>(l).ok());
                 entry.state = end.map_or_else(|| "stopped".into(), |e| e.state);
+                if active == Some(id.as_str()) {
+                    entry.state = "working".into();
+                }
                 entry.id = id;
                 Some(entry)
             })
@@ -178,10 +183,13 @@ mod tests {
             fs::write(logs.folder.join(format!("{:013}-create-x.log", i + 1)), "{\"kind\":\"create\",\"name\":\"x\",\"at\":1}\n").unwrap();
         }
         let log = logs.create("update", "dev").unwrap();
+        // 還沒有任何內容時被強制關閉，以及正在進行
+        assert_eq!(logs.list(None)[0].state, "stopped");
+        assert_eq!(logs.list(Some(&log.id)).iter().filter(|e| e.state == "working").count(), 1);
         log.line("== base");
-        assert_eq!(logs.list()[0].state, "stopped");
+        assert_eq!(logs.list(None)[0].state, "stopped");
         log.end("failed");
-        let list = logs.list();
+        let list = logs.list(None);
         assert_eq!((list.len(), list[0].kind.as_str(), list[0].state.as_str()), (KEEP, "update", "failed"));
         assert!(logs.read(&log.id).unwrap()[0].ends_with("  == base"));
         assert_eq!(logs.read(&log.id).unwrap().len(), 1);

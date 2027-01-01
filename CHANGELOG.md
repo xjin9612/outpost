@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The `.wslconfig` page shows what WSL and Windows get with each choice, and leaves out choices that make no difference on your PC
 
 ### Fixed
+- The log history opens while a backup, a cleanup or another task is still running
 - When a linked Windows folder has moved, the installer says how to recreate the link
 - The environment details no longer list fnm's download folder as a Node.js version
 - Docker cleanup says that Docker is not installed, instead of unreachable, when only the Windows command of Docker Desktop is found

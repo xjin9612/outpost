@@ -500,9 +500,9 @@ function restoreFields(box: HTMLElement) {
   }
 }
 
-/** 背景讀取完成後更新首頁。只換掉內容有變的區塊，其他區塊的輸入、焦點與捲動位置不變 */
-function repaint() {
-  const html = homeView();
+/** 背景讀取完成後更新畫面。只換掉 parts 裡內容有變的區塊，其他區塊的輸入、焦點與捲動位置不變 */
+function repaint(parts = ['.rail', '.home > :last-child']) {
+  const html = views[view]();
   if (html === drawn?.html) return;
   const parse = (text: string) => {
     const box = document.createElement('template');
@@ -511,7 +511,6 @@ function repaint() {
   };
   const before = parse(drawn?.html ?? '');
   const after = parse(html);
-  const parts = ['.rail', '.home > :last-child'];
   if (!parts.every(part => before.querySelector(part) && after.querySelector(part))) return render('heading');
   drawn = { view, html };
   const chosen = (page: DocumentFragment) => page.querySelector<HTMLElement>('[data-current=true]')?.dataset.action;
@@ -528,7 +527,8 @@ function repaint() {
     if (same || part === '.rail') scroller(next).scrollTop = top;
     if (!focused) continue;
     const button = same && [...next.querySelectorAll<CurioElement>('curio-button')].find(e => e.dataset.action === focused.dataset.action);
-    (button ? button.$('button') : $('h1'))?.focus({ preventScroll: true });
+    const title = same && focused.matches('h2') ? next.querySelector('h2') : null;
+    (button ? button.$('button') : title ?? $('h1'))?.focus({ preventScroll: true });
   }
 }
 
@@ -697,15 +697,23 @@ const readLogs = (choose: (entries: LogEntry[]) => string | undefined = () => re
   const next = entries.some(e => e.id === id) ? id! : APP_LOG;
   const text = await api.readLog(next).catch(() => []);
   return () => {
-    // 還沒有結果的日誌會被當成中斷，進行中的要改回來
-    const working = job?.state === 'working' ? job.log : '';
-    logs = entries.map(e => (e.id === working ? { ...e, state: 'working' } : e));
+    logs = entries;
     record = next;
     recordLines = text;
   };
 };
 
+/** 操作結束時更新清單上的狀態 */
+async function refreshLogs() {
+  if (view !== 'logs') return;
+  const entries = await api.listLogs().catch(() => null);
+  if (!entries || view !== 'logs') return;
+  logs = entries;
+  repaint(['.rail', '.logView > :first-child']);
+}
+
 async function watch() {
+  await listen<null>('idle', () => void refreshLogs());
   await listen<Job>('job', next => {
     const before = job?.state;
     job = next;

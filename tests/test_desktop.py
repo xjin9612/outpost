@@ -424,6 +424,34 @@ class DesktopTest(unittest.TestCase):
                         expect(page.locator("#dialog")).to_contain_text("檔案可能還在")
                     expect(page.locator(".hero h2")).to_have_text("outpost")
 
+    def test_history_updates_when_an_operation_ends(self):
+        entries = [{"id": "3-delete-dev.log", "kind": "delete", "name": "dev", "at": 0, "state": "working"}, *REPLIES["list_logs"]]
+        page = self.open(list_logs=entries)
+        self.click(page, "logs")
+        self.click(page, "record:3-delete-dev.log")
+        item = page.locator('[data-action="record:3-delete-dev.log"]')
+        expect(item).to_contain_text("處理中")
+        # 打開紀錄後，焦點在它的標題
+        title = page.locator(".logView h2")
+        expect(title).to_be_focused()
+        page.evaluate("window.replies.list_logs[0].state = 'done'; window.send('idle', null)")
+        expect(page.locator(".logView")).to_contain_text("完成")
+        expect(title).to_be_focused()
+        item.locator("button").focus()
+        before = len(self.calls(page, "read_log"))
+        page.evaluate("window.replies.list_logs[0].state = 'failed'; window.send('idle', null)")
+        expect(item).to_contain_text("失敗")
+        expect(page.locator(".logView")).to_contain_text("失敗")
+        # 選取的紀錄與焦點不變，內容也不重讀
+        expect(item).to_have_attribute("data-current", "true")
+        expect(item.locator("button")).to_be_focused()
+        self.assertEqual(len(self.calls(page, "read_log")), before)
+        # 不在這一頁時不讀取
+        self.click(page, "return")
+        before = len(self.calls(page, "list_logs"))
+        page.evaluate("window.send('idle', null)")
+        self.assertEqual(len(self.calls(page, "list_logs")), before)
+
     def test_failed_delete_keeps_the_environment(self):
         partial = {"kind": "create", "step": "java", "log": "1-create-dev.log", "plan": {"archive": ""}}
         # WSL 1 查不到大小
