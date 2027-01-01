@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
 First release.
 
 ### Installation
@@ -26,4 +28,5 @@ First release.
 - Suggests a `.wslconfig` that suits your PC and how you use it. It never changes your existing file
 - Every operation keeps a log that you can read in the app
 
-[Unreleased]: https://github.com/xjin9612/outpost/commits/main
+[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/xjin9612/outpost/releases/tag/v1.0.0
