@@ -1,0 +1,46 @@
+name: Monthly
+
+# 每月確認上游的變動沒有讓安裝失敗，並列出可以更新的固定版本。
+# 公開 repo 連續 60 天沒有活動時，GitHub 會停用排程，要到 Actions 頁面重新啟用
+on:
+  schedule:
+    - cron: '0 1 1 * *'
+  workflow_dispatch:
+  # 改到檢查本身時先試跑，不建立 issue
+  pull_request:
+    paths: [.github/workflows/monthly.yml, .github/scripts/**]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  versions:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: 有可以更新的固定版本
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          .github/scripts/outdated.py > "$RUNNER_TEMP/body.md"
+          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+      # 同一個 issue 更新內容，都更新完時關閉
+      - if: github.event_name != 'pull_request'
+        run: |
+          number=$(gh issue list --state open --app github-actions --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ ! -s "$RUNNER_TEMP/body.md" ]; then
+            [ -z "$number" ] || gh issue close "$number"
+          elif [ -n "$number" ]; then
+            gh issue edit "$number" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi

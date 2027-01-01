@@ -24,9 +24,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
 
-def load(name: str):
-    module_name = name.replace("-", "_")
-    loader = importlib.machinery.SourceFileLoader(module_name, str(LIB / name))
+def load(name: str, folder: Path = LIB):
+    module_name = name.replace("-", "_").removesuffix(".py")
+    loader = importlib.machinery.SourceFileLoader(module_name, str(folder / name))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(module_name, loader))
     sys.modules[module_name] = module
     loader.exec_module(module)
@@ -40,6 +40,7 @@ outpost = load("outpost")
 tmp = load("outpost-tmp")
 tg_bot = load("tg-bot")
 docker = load("outpost-docker")
+outdated = load("outdated.py", LIB.parent / ".github/scripts")
 LIMITS = {"max_percent": 50}
 MB = 1024**2
 
@@ -1578,6 +1579,39 @@ class InstallTest(Home):
                 code = "set -euo pipefail; die() { echo \"$*\"; exit 2; }; " + check.replace("/proc/sys/kernel/osrelease", str(release))
                 r = subprocess.run(["bash", "-c", code], capture_output=True, text=True, env={"PATH": os.environ["PATH"], **env})
                 self.assertEqual(r.returncode, 0 if passed else 2, r.stderr)
+
+
+class OutdatedTest(unittest.TestCase):
+    NOW = 1_800_000_000  # 2027-01-15
+
+    def test_waits_for_settled_stable_releases(self):
+        releases = {"v1.9.0": "2026-11-01T00:00:00Z", "v1.10.0": "2026-12-31T00:00:00Z", "v1.11.0": "2027-01-10", "v2.0.0-rc.1": "2026-11-01T00:00:00Z",
+                    "created": "2020-01-01T00:00:00Z"}
+        self.assertEqual(outdated.newest(releases, self.NOW), "v1.10.0")
+        self.assertEqual(outdated.newest({"3.10.4": None, "4.0.0-beta-1": None}, self.NOW), "3.10.4")
+
+    def test_each_major_version_is_compared_with_its_own_line(self):
+        java = dict.fromkeys(["25.0.5.1+2-tem", "25.0.10+1-tem", "21.0.13.1+2-tem", "26.0.1-tem", "21.0.13.1+1-tem", "21.0.13+9-tem"])
+        self.assertEqual(outdated.by_line(["25.0.5.1+2-tem", "21.0.13.1+2-tem"], java, self.NOW), [("25.0.5.1+2-tem", "25.0.10+1-tem")])
+        # 來源的格式有變動時不能當成已是最新版
+        with self.assertRaises(ValueError):
+            outdated.by_line(["17.0.1-tem"], java, self.NOW)
+
+    def test_every_pinned_version_is_checked(self):
+        versions = outdated.read_versions((LIB.parent / "versions.env").read_text())
+        names = {n.removesuffix("_VERSION") for n in versions if n.endswith("_VERSION")}
+        self.assertEqual(names, {*outdated.RELEASES, *outdated.NPM, "MAVEN"})
+        for version in [*versions["NODE_VERSIONS"].split(), *versions["JAVA_VERSIONS"].split(), *(versions[f"{n}_VERSION"] for n in names)]:
+            self.assertIsNotNone(outdated.key(version), version)
+
+    def test_manifest_has_what_the_desktop_app_reads(self):
+        def manifest(url="https://x/a.wsl", sha="0x" + "a" * 64, name="Ubuntu-26.04"):
+            return json.dumps({"ModernDistributions": {"Ubuntu": [{"Name": name, "Amd64Url": {"Url": url, "Sha256": sha}}]}})
+
+        outdated.check_manifest(manifest())
+        for broken, error in ((manifest(url="http://x"), ValueError), (manifest(sha="x"), ValueError), (manifest(name="Ubuntu"), StopIteration), ("{}", KeyError)):
+            with self.subTest(broken), self.assertRaises(error):
+                outdated.check_manifest(broken)
 
 
 class TokenTest(unittest.TestCase):
