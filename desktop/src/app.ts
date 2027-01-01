@@ -4,7 +4,7 @@ import { askClean, dockerView, endCleaning, pick, pickedKeys, resetDocker, setDo
 import { ago, duration, has, LANGUAGES, list, newer, num, parseVersion, setLanguage, size, stamp, t, when, type Key, type Language } from './i18n.js';
 import {
   $, $$, btn, busy, button, checks, closeDialog, command, context, count, dialog, esc, field, group, heading, icon, inline, mark, nav, note, pair, panel, primary,
-  reject, row, say, segment, small, tick, waiting, warn, working,
+  reject, row, say, segment, small, tick, unsay, waiting, warn, working,
 } from './ui.js';
 import { answerSwitch, answerUse, configFile, hasNewer, savedSetup, setSetup, syncWsl, waitForSetup, wslView } from './wslview.js';
 
@@ -653,6 +653,7 @@ async function lock<T>(run: () => Promise<T>): Promise<T> {
     return await run();
   } finally {
     locked = false;
+    unsay(t('waitForResult'));
   }
 }
 
@@ -889,17 +890,24 @@ function blockClose() {
   dialog({ title: t('cannotClose'), body: `<p>${t('busyClose')}</p>`, actions: primary('dismiss', 'understood'), focus: '[data-action=dismiss]' });
 }
 
+/** 送出之後不能取消或回首頁，否則看起來已經取消，工作仍會開始 */
 async function startJob(run: () => Promise<void>) {
+  const cancel = (off: boolean) => $('#dialog [data-action=dismiss]')?.toggleAttribute('disabled', off);
+  cancel(true);
   try {
     lines = [];
     logOpen = false;
     fetched = 0;
-    await run();
+    await lock(async () => {
+      await run();
+      job = await api.job();
+    });
   } catch (error) {
     if (faultCode(error) === 'password') return tell(() => reject('password', 'err_password'));
     throw error;
+  } finally {
+    cancel(false);
   }
-  job = await api.job();
   if ($<HTMLDialogElement>('#dialog')!.open) closeDialog();
   arrive('progress');
 }
@@ -1053,7 +1061,7 @@ const actions: Record<string, (id: string, extra: string, trigger?: CurioElement
     render('heading');
   },
   startMove: async () => {
-    if (!need('archive') || !(await checkPlace('move'))) return;
+    if (!need('archive') || !(await lock(() => checkPlace('move')))) return;
     const plan = { archive: form.archive!.trim(), location: form.location?.trim() ?? '' };
     await startJob(() => api.start({ kind: 'move', name: form.name!, plan, password: '' }));
   },
@@ -1449,6 +1457,11 @@ document.addEventListener('input', event => {
   if (element.matches('.file curio-field')) element.title = form[element.id]!;
   element.removeAttribute('error');
   invalidate();
+});
+
+// 連按 Esc 時，瀏覽器不讓 cancel 事件阻止關閉，所以從按鍵攔下。焦點不在對話框裡時 Esc 也會關閉它，所以聽整個頁面
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && $('#dialog [data-action=dismiss]')?.hasAttribute('disabled')) event.preventDefault();
 });
 
 // Esc 與按鈕都會觸發 close，但事件較晚送達，這時可能已經打開另一個對話框

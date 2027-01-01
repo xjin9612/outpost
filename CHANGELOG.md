@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - More consistent spacing and alignment, and titles stay in place when you switch tabs or steps
 - The dot for a new version and the check boxes are visible in the high contrast mode of Windows
 
+### Fixed
+- After you start an installation or an update, you can no longer cancel or go back while it is starting. It looked cancelled but still ran
+
 ## [1.3.0] - 2027-01-01
 
 ### Desktop app

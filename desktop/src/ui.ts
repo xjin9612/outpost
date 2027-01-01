@@ -132,6 +132,12 @@ export function say(text: string) {
   timer = setTimeout(() => (box.textContent = ''), 5000);
 }
 
+/** 訊息說的事已經結束時提早收起來；已經換成別的訊息時不動 */
+export function unsay(text: string) {
+  const box = $<HTMLElement>('#message')!;
+  if (box.textContent === text) box.textContent = '';
+}
+
 interface DialogOptions {
   title: string;
   /** 標題裡有按鈕時的 HTML；title 仍是念出來的文字 */
