@@ -165,6 +165,19 @@ fn establish(
     if distro.wsl2 { Ok(()) } else { convert(&distro) }
 }
 
+/// 把已經出現的 WSL 配對到建立它的紀錄。回傳要記成未完成的環境，以及還沒出現、要繼續等的紀錄
+fn match_pending(pending: Vec<Pending>, distros: &[Distro], now: u64) -> (Vec<(String, Partial)>, Vec<Pending>) {
+    let (mut found, mut waiting) = (Vec::new(), Vec::new());
+    for entry in pending.into_iter().filter(|p| now.saturating_sub(p.at) <= PENDING_LIMIT) {
+        let distro = distros.iter().find(|d| d.name.eq_ignore_ascii_case(&entry.name) && !entry.existing.contains(&d.guid));
+        match distro {
+            Some(distro) => found.push((distro.guid.clone(), entry.partial)),
+            None => waiting.push(entry),
+        }
+    }
+    (found, waiting)
+}
+
 fn same(found: Option<Distro>, guid: &str) -> Option<Distro> {
     found.filter(|d| d.guid == guid)
 }
@@ -305,15 +318,15 @@ impl Engine {
         if self.busy().is_some() {
             return;
         }
-        let Some(pending) = self.store.pending() else { return };
-        let found = wsl::find(&pending.name).filter(|d| !pending.existing.contains(&d.guid));
-        let expired = now().saturating_sub(pending.at) > PENDING_LIMIT;
-        if let Some(distro) = found.filter(|_| !expired) {
-            let _ = self.store.update(&distro.guid, |r| r.partial = Some(pending.partial));
-        } else if !expired {
+        let pending = self.store.pending();
+        if pending.is_empty() {
             return;
         }
-        let _ = self.store.set_pending(None);
+        let (found, waiting) = match_pending(pending, &wsl::distros(), now());
+        for (guid, partial) in found {
+            let _ = self.store.update(&guid, |r| r.partial = Some(partial));
+        }
+        let _ = self.store.set_pending(&waiting);
     }
 
     pub fn begin(&self, what: &'static str) -> Outcome<Busy<'_>> {
@@ -552,8 +565,8 @@ impl Engine {
 
     /// 建立 WSL 並記成未完成的環境。others 是開始之前已有的 WSL
     fn create(&self, request: &Request, log: &Log, others: &[String], partial: &Partial) -> Outcome<Distro> {
-        let pending = Pending { at: now(), name: request.name.clone(), existing: others.to_vec(), partial: partial.clone() };
-        self.store.set_pending(Some(&pending))?;
+        let at = now();
+        self.store.add_pending(Pending { at, name: request.name.clone(), existing: others.to_vec(), partial: partial.clone() })?;
         let mut args = vec!["--install", DISTRO, "--name", &request.name, "--no-launch"];
         if !request.plan.location.is_empty() {
             args.extend(["--location", &request.plan.location]);
@@ -572,7 +585,8 @@ impl Engine {
             self.store.update(&distro.guid, |r| r.partial = Some(partial.clone()))?;
             Ok(distro)
         });
-        self.store.set_pending(None)?;
+        // 建立成功時，先前同名的紀錄也不再需要；失敗時它可能還在背景建立
+        self.store.drop_pending(|p| p.name == request.name && (p.at == at || created.is_ok()))?;
         created
     }
 
@@ -1038,6 +1052,25 @@ mod tests {
         assert!(unconverted(record("create", "setup")));
         assert!(!unconverted(record("create", "user")) && !unconverted(record("update", "setup")));
         assert!(!unconverted(Some(Record::default())) && !unconverted(None));
+    }
+
+    #[test]
+    fn interrupted_environments_are_found_separately() {
+        let entry = |at, name: &str| Pending {
+            at,
+            name: name.into(),
+            existing: vec!["{old}".into()],
+            partial: Partial { log: format!("{name}.log"), ..Partial::default() },
+        };
+        let distro = |guid: &str, name: &str| Distro { guid: guid.into(), name: name.into(), disk: "x".into(), wsl2: true };
+        let pending = || vec![entry(1, "first"), entry(2, "second"), entry(3, "old")];
+        let listed = [distro("{old}", "old"), distro("{b}", "Second")];
+        let (found, waiting) = match_pending(pending(), &listed, 10);
+        assert_eq!(found.iter().map(|(guid, p)| (guid.as_str(), p.log.as_str())).collect::<Vec<_>>(), [("{b}", "second.log")]);
+        // 建立之前就有的同名 WSL 不算，繼續等
+        assert_eq!(waiting.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["first", "old"]);
+        let (found, waiting) = match_pending(pending(), &listed, PENDING_LIMIT + 10);
+        assert!(found.is_empty() && waiting.is_empty());
     }
 
     #[test]
