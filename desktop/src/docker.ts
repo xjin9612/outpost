@@ -1,7 +1,7 @@
 import type { Cleaned, DockerItem, DockerKind, DockerUsage } from './api.js';
 import { machine } from './art.js';
 import { num, size, t, type Key } from './i18n.js';
-import { $, $$, btn, button, context, dialog, esc, heading, icon, nav, note, panel, primary, waiting, warn } from './ui.js';
+import { $, $$, btn, button, clock, context, dialog, esc, group, heading, icon, nav, note, panel, primary, waiting, warn } from './ui.js';
 
 interface Kind {
   id: DockerKind;
@@ -22,7 +22,8 @@ const SAFE: DockerKind[] = ['untagged', 'cache'];
 let usage: DockerUsage | null = null;
 let kind: DockerKind = 'untagged';
 let picked = new Set<string>();
-let cleaning = false;
+/** 開始清理的時間；沒有在清理時是 0 */
+let cleaning = 0;
 let cleaned: Cleaned | null = null;
 
 const of = (id: DockerKind) => usage?.items.filter(item => item.kind === id) ?? [];
@@ -51,12 +52,12 @@ export const pickedKeys = () => [...picked];
 export const showKind = (id: string) => void (kind = id as DockerKind);
 
 export function startCleaning() {
-  cleaning = true;
+  cleaning = Date.now();
 }
 
 /** result 是 null 時表示沒有完成，回到清單 */
 export function endCleaning(result: Cleaned | null) {
-  cleaning = false;
+  cleaning = 0;
   cleaned = result;
 }
 
@@ -70,7 +71,7 @@ function row(item: DockerItem): string {
 
 function empty(name: string, symbol: string, title: Key, text: string, actions: string): string {
   return heading('cleanDocker', context(name)) + panel(`<div class="empty">${symbol && icon(symbol)}<h2>${t(title)}</h2>${text}
-    <div class="line">${actions}</div></div>`);
+    ${group(actions)}</div>`);
 }
 
 function result(name: string, { removed, failed, freed }: Cleaned): string {
@@ -83,7 +84,7 @@ function result(name: string, { removed, failed, freed }: Cleaned): string {
 export function dockerView(name: string): string {
   if (cleaning) {
     return heading('cleanDocker', context(name)) + panel(`<div class="empty" aria-busy="true">${machine()}<h2>${t('cleaningDocker')}</h2>
-      ${warn('cleanBusy')}</div>`);
+      ${clock(cleaning)}${warn('cleanBusy')}</div>`);
   }
   if (cleaned) return result(name, cleaned);
   if (!usage) return heading('cleanDocker', context(name)) + waiting(t('starting', { name }));
@@ -102,7 +103,7 @@ export function dockerView(name: string): string {
   return heading('cleanDocker', context(name)) + panel(`<nav class="rail" aria-label="${t('cleanDocker')}">${rail}${shared() ? note('sharedDocker') : ''}</nav>
     <article class="work"><div class="scroller picks"><h2 tabindex="-1">${t(title)}</h2>${kind === 'volume' ? warn(hint) : note(hint)}
       ${all}<ul>${items.map(row).join('')}</ul></div>
-      <footer><span id="picked" aria-live="polite">${summary()}</span>${btn('home', 'cancel')}${primary('askClean', 'clean', 'trash')}</footer></article>`, 'split docker');
+      <footer><span id="picked" aria-live="polite">${summary()}</span>${group(btn('home', 'cancel') + primary('askClean', 'clean', 'trash'))}</footer></article>`, 'split docker');
 }
 
 /** 勾選有變動時只更新數字，清單不重畫，捲動位置才不會跑掉 */

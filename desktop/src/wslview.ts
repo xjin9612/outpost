@@ -1,6 +1,6 @@
 import type { WslSetup } from './api.js';
 import { list, num, t, type Key } from './i18n.js';
-import { $, btn, esc, icon, note, panel, primary, small, waiting, warn } from './ui.js';
+import { $, btn, esc, group, icon, note, panel, primary, small, waiting, warn } from './ui.js';
 import { answersFrom, build, choices, supports, SWITCHES, type Answers, type Built, type Choice, type Line, type Switch, type Use } from './wslconfig.js';
 
 const FILE = '%UserProfile%\\.wslconfig';
@@ -139,7 +139,7 @@ export function wslView(): string {
         ${SWITCHES.map(id => option(id, able[id])).join('')}</section>
       <section class="scroller result" aria-labelledby="previewTitle">${preview(setup)}</section></div>
     <footer><div class="apply">${apply(setup)}</div>
-      ${btn('copyConfig', 'copy', { icon: 'copy' })}${primary('saveConfig', 'saveAs', 'save')}</footer>
+      ${group(btn('copyConfig', 'copy', { icon: 'copy' }) + primary('saveConfig', 'saveAs', 'save'))}</footer>
     <div id="live" class="sr" aria-live="polite"></div>`, 'work wslconfig');
 }
 

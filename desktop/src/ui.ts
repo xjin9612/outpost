@@ -1,5 +1,5 @@
 import { machine, paths } from './art.js';
-import { has, num, t, type Key } from './i18n.js';
+import { duration, has, num, t, type Key } from './i18n.js';
 
 export const $ = <T extends HTMLElement = CurioElement>(selector: string) => document.querySelector<T>(selector);
 export const $$ = <T extends HTMLElement = CurioElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
@@ -21,8 +21,25 @@ export function button(action: string, label: string, options: ButtonOptions = {
 }
 
 export const btn = (action: string, key: Key, options?: ButtonOptions) => button(action, t(key), options);
+/** 在複製按鈕上顯示結果，5 秒後恢復；對話框打開時，下方的訊息在它後面，也不會念出來 */
+export function mark(element: CurioElement, text: string, name: string) {
+  const show = (label: string, symbol: string) => {
+    element.setAttribute('icon', glyph(symbol));
+    element.setAttribute('label', label);
+    element.title = label;
+    element.update();
+  };
+  show(text, name);
+  clearTimeout(Number(element.dataset.timer));
+  element.dataset.timer = String(setTimeout(() => show(t('copy'), 'copy'), 5000));
+}
 export const primary = (action: string, key: Key, icon = '', cls = '') => btn(action, key, { icon, kind: 'primary', cls });
 export const small = (action: string, key: Key, icon: string, cls = '') => btn(action, key, { icon, cls, extra: `only title="${esc(t(key))}"` });
+
+/** 同一組按鈕等寬，以最長的為準 */
+export const group = (buttons: string, cls = '') => `<div class="buttons ${cls}">${buttons}</div>`;
+/** 讓使用者自己執行的指令，附上複製按鈕 */
+export const command = (text: string) => `<div class="line command"><code>${esc(text)}</code>${small('copyCommand', 'copy', 'copy')}</div>`;
 
 interface NavOptions {
   note?: string;
@@ -51,8 +68,19 @@ export const warn = (key: Key, data?: Record<string, string>) => `<div class="wa
 export const row = (key: Key, value: string) => `<div class="row"><span>${t(key)}</span><strong>${esc(value)}</strong></div>`;
 export const panel = (content: string, cls = '') => `<section class="panel ${cls}">${content}</section>`;
 export const pair = (a: string, b: string) => `<div class="pair">${a}${b}</div>`;
-export const working = (text: string) => `<div class="empty" aria-busy="true">${machine()}<p>${esc(text)}</p></div>`;
-export const waiting = (text: string) => panel(working(text));
+/** 等待超過 2 秒時顯示已經過的時間。since 是開始的時間 */
+export const clock = (since: number) => `<p class="clock" data-since="${since}"></p>`;
+export function tick() {
+  for (const element of $$<HTMLElement>('.clock')) {
+    const passed = Date.now() - Number(element.dataset.since);
+    element.textContent = passed < 2000 ? '' : t('elapsed', { time: duration(passed) });
+  }
+}
+/** 已經開始、畫面上只剩等待的操作；more 是隨著進度改變的內容 */
+export const busy = (name: string, key: Key, warning: Key, since: number, more = '') =>
+  `<div class="busy"><div class="status working">${icon(name)}${t(key)}</div>${more}${clock(since)}${warn(warning)}</div>`;
+export const working = (text: string, since = 0) => `<div class="empty" aria-busy="true">${machine()}<p>${esc(text)}</p>${since ? clock(since) : ''}</div>`;
+export const waiting = (text: string, since = 0) => panel(working(text, since));
 export const inline = (items: unknown) =>
   `<script type="application/json">${JSON.stringify({ items }).replace(/</g, '\\u003c')}</script>`;
 
@@ -115,7 +143,7 @@ interface DialogOptions {
 
 export function dialog({ title, titleHtml = esc(title), body, actions, focus }: DialogOptions) {
   const box = $<HTMLDialogElement>('#dialog')!;
-  box.innerHTML = `<h2 id="dialogTitle" aria-label="${esc(title)}">${titleHtml}</h2>${body}<div class="line">${actions}</div>`;
+  box.innerHTML = `<h2 id="dialogTitle" aria-label="${esc(title)}">${titleHtml}</h2>${body}<div class="line">${group(actions)}</div>`;
   if (!box.open) box.showModal();
   $(`#dialog ${focus}`)?.$('button, input').focus();
 }
