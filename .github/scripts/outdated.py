@@ -67,6 +67,12 @@ def fetch(url: str) -> str:
         return response.read().decode()
 
 
+def releases(repo: str) -> dict[str, str]:
+    """GitHub Release 的正式版與發佈時間。"""
+    found = json.loads(fetch(f"https://api.github.com/repos/{repo}/releases?per_page=50"))
+    return {r["tag_name"]: r["published_at"] for r in found if not r["draft"] and not r["prerelease"]}
+
+
 def check_manifest(text: str) -> None:
     """桌面版依這份清單下載 Ubuntu，格式和 image.rs 讀取的相同。"""
     entries = [e for group in json.loads(text)["ModernDistributions"].values() for e in group]
@@ -86,9 +92,7 @@ def collect(now: float) -> list[tuple[str, str, str]]:
             found.append((name, current, new.removeprefix("v")))
 
     for name, repo in RELEASES.items():
-        releases = json.loads(fetch(f"https://api.github.com/repos/{repo}/releases?per_page=50"))
-        stable = {r["tag_name"]: r["published_at"] for r in releases if not r["draft"] and not r["prerelease"]}
-        compare(f"{name}_VERSION", versions[f"{name}_VERSION"], stable)
+        compare(f"{name}_VERSION", versions[f"{name}_VERSION"], releases(repo))
     for name, package in NPM.items():
         times = json.loads(fetch(f"https://registry.npmjs.org/{package}"))["time"]
         compare(f"{name}_VERSION", versions[f"{name}_VERSION"], times)
@@ -97,6 +101,8 @@ def collect(now: float) -> list[tuple[str, str, str]]:
     java = dict.fromkeys(v for v in fetch("https://api.sdkman.io/2/candidates/java/linuxx64/versions/all").split(",") if v.endswith("-tem"))
     found += [("JAVA_VERSIONS", old, new) for old, new in by_line(versions["JAVA_VERSIONS"].split(), java, now)]
     compare("MAVEN_VERSION", versions["MAVEN_VERSION"], dict.fromkeys(fetch("https://api.sdkman.io/2/candidates/maven/linuxx64/versions/all").split(",")))
+    rust = re.search(r'^channel = "([\d.]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.MULTILINE)[1]
+    compare("rust-toolchain.toml", rust, releases("rust-lang/rust"))
     playwright = re.search(r"PLAYWRIGHT_VERSION: '([\d.]+)'", (ROOT / ".github/workflows/ci.yml").read_text())[1]
     files = json.loads(fetch("https://pypi.org/pypi/playwright/json"))["releases"]
     compare("ci.yml 的 PLAYWRIGHT_VERSION", playwright, {v: f[0]["upload_time_iso_8601"] for v, f in files.items() if f})
@@ -111,6 +117,7 @@ def report(found: list[tuple[str, str, str]]) -> str:
 
 - 修改 `versions.env` 的版本與 SHA256，CI 的安裝測試通過後合併。SHA256 取自各專案 GitHub Release 的 asset digest。
 - 改 `CF_VERSION` 時一併更新 `CF_BEFORE`；改 `NODE_VERSIONS`、`JAVA_VERSIONS` 時確認 `NODE_DEFAULT`、`JAVA_DEFAULT`。
+- 改 `rust-toolchain.toml` 時修改 `channel`，CI 的 clippy 與 Rust 測試通過後合併。
 - Java 與 Maven 的來源沒有提供發佈日期，請自行確認發佈已滿 {WAIT_DAYS} 天。
 """
 

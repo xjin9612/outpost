@@ -1616,6 +1616,30 @@ class OutdatedTest(unittest.TestCase):
         for version in [*versions["NODE_VERSIONS"].split(), *versions["JAVA_VERSIONS"].split(), *(versions[f"{n}_VERSION"] for n in names)]:
             self.assertIsNotNone(outdated.key(version), version)
 
+    def test_rust_waits_like_the_other_tools(self):
+        versions = outdated.read_versions((LIB.parent / "versions.env").read_text())
+        old = "2020-01-01T00:00:00Z"
+
+        def release(tag, at=old):
+            return {"tag_name": tag, "published_at": at, "draft": False, "prerelease": False}
+
+        def fetch(url):
+            if "/rust-lang/rust/" in url:
+                return json.dumps([release("99.1.0", "2027-01-14T00:00:00Z"), release("99.0.0")])
+            if url.startswith("https://api.github.com/"):
+                return json.dumps([release("v0.0.1")])
+            if "npmjs" in url:
+                return json.dumps({"time": {"0.0.1": old}})
+            if "nodejs" in url:
+                return json.dumps([{"version": f"v{v}", "date": "2020-01-01"} for v in versions["NODE_VERSIONS"].split()])
+            if "pypi" in url:
+                return json.dumps({"releases": {"0.0.1": [{"upload_time_iso_8601": old}]}})
+            return ",".join(versions["JAVA_VERSIONS"].split()) if "java" in url else "0.0.1"
+
+        with mock.patch.object(outdated, "fetch", fetch):
+            found = outdated.collect(self.NOW)
+        self.assertEqual([(name, new) for name, _, new in found], [("rust-toolchain.toml", "99.0.0")])
+
     def test_manifest_has_what_the_desktop_app_reads(self):
         def manifest(url="https://x/a.wsl", sha="0x" + "a" * 64, name="Ubuntu-26.04"):
             return json.dumps({"ModernDistributions": {"Ubuntu": [{"Name": name, "Amd64Url": {"Url": url, "Sha256": sha}}]}})
