@@ -1447,6 +1447,10 @@ else:
         self.assertEqual(reason(), "offline")
         with mock.patch.dict(os.environ, PATH=str(self.home)):
             self.assertEqual(reason(), "missing")
+        # Docker Desktop 沒有整合這個 WSL 時，仍找得到 Windows 端只會提示的同名程式
+        for path, expected in (("/mnt/c/Program Files/Docker/docker", "missing"), ("/usr/bin/docker", "offline")):
+            with self.subTest(path), mock.patch.object(docker.shutil, "which", return_value=path):
+                self.assertEqual(reason(), expected)
 
     def test_sizes_use_decimal_units(self):
         for text, size, shown in (("0B", 0, "0 B"), ("409.6kB", 409600, "410 kB"), ("454.8MB", 454_800_000, "455 MB"), ("1.5GB (71%)", 1_500_000_000, "1.5 GB")):

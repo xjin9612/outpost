@@ -30,7 +30,9 @@ class Unavailable(Exception):
 
 def docker(*args: str, partial: bool = False) -> str:
     """回傳輸出。partial 用在查詢多個項目，其中有些已經不存在時仍回傳其他的。"""
-    if not shutil.which("docker"):
+    # /mnt 底下的是 Windows 端的程式；Docker Desktop 整合這個 WSL 時提供的是 /usr/bin/docker
+    path = shutil.which("docker")
+    if not path or path.startswith("/mnt/"):
         raise Unavailable("missing", "這個環境沒有 docker 指令")
     r = subprocess.run(["docker", *args], capture_output=True, text=True)
     if r.returncode != 0 and not partial:
