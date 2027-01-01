@@ -32,6 +32,8 @@ jobs:
           npm run tauri -- build --config "$env:RUNNER_TEMP\version.json" -- --locked
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe outpost-setup.exe
         working-directory: desktop
+      - run: tests/test_installer.ps1 desktop/outpost-setup.exe
+        shell: powershell
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: outpost-setup

@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
@@ -124,19 +123,6 @@ pub fn find(name: &str) -> Option<Distro> {
     distros().into_iter().find(|d| d.name.eq_ignore_ascii_case(name))
 }
 
-/// since 之後開始下載的映像檔已寫入的大小；沒有在下載時是 None。
-/// WSL 下載到暫存目錄的「<distro>.wsl」，同名檔案已經存在時加上編號
-pub fn downloaded(folder: &Path, distro: &str, since: SystemTime) -> Option<u64> {
-    let images = std::fs::read_dir(folder).ok()?.flatten().filter(|entry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        name.starts_with(distro) && name.ends_with(".wsl")
-    });
-    // 寫入中的檔案，目錄記錄的大小不會即時更新，所以不用 DirEntry::metadata
-    let mut files = images.filter_map(|entry| std::fs::metadata(entry.path()).ok());
-    files.find(|m| m.modified().is_ok_and(|at| at >= since)).map(|m| m.len())
-}
-
 pub fn running() -> HashSet<String> {
     output(&["--list", "--running", "--quiet"]).lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
 }
@@ -144,9 +130,6 @@ pub fn running() -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
-    use std::io::Write;
-    use std::time::Duration;
 
     #[test]
     fn version_ignores_display_language() {
@@ -154,23 +137,6 @@ mod tests {
         assert_eq!(parse_version("WSL 版本： 3.0.5.0\r\n"), Some([3, 0, 5]));
         assert_eq!(parse_version("Invalid command line option: --version"), None);
         assert!(parse_version("x 2.4.3.0") < Some(MINIMUM) && None < Some(MINIMUM));
-    }
-
-    #[test]
-    fn downloaded_reads_the_file_being_written() {
-        let folder = std::env::temp_dir().join(format!("outpost-download-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let since = SystemTime::now() - Duration::from_secs(60);
-        let old = File::create(folder.join("Ubuntu-26.04.wsl")).unwrap();
-        old.set_modified(since - Duration::from_secs(60)).unwrap();
-        File::create(folder.join("Debian.wsl")).unwrap();
-        assert_eq!(downloaded(&folder, "Ubuntu-26.04", since), None);
-        let mut image = File::create(folder.join("Ubuntu-26.04 (1).wsl")).unwrap();
-        image.write_all(&[0; 5000]).unwrap();
-        assert_eq!(downloaded(&folder, "Ubuntu-26.04", since), Some(5000));
-        drop((old, image));
-        std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(downloaded(&folder, "Ubuntu-26.04", since), None);
     }
 
     #[test]

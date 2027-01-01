@@ -1,25 +1,29 @@
 //! 執行工作：建立、更新、補裝、備份、還原與壓縮。同一時間只做一件。
 use crate::fonts;
+use crate::image;
 use crate::logs::{Log, Logs, clean, now};
 use crate::store::{Partial, Pending, Plan, Record, Store};
 use crate::wsl::{self, Distro};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const DISTRO: &str = "Ubuntu-26.04";
-/// 超過這個時間（毫秒）才出現的同名 WSL，不當作是桌面版建立的
-const PENDING_LIMIT: u64 = 3_600_000;
+/// 程式被強制關閉後，等待 WSL 在背景建立完成的時間（毫秒）。由 WSL 自己下載時需要比較久
+const IMPORT_LIMIT: u64 = 600_000;
+const DOWNLOAD_LIMIT: u64 = 3_600_000;
 const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const CURL_NO_RESUME: i32 = 33;
 /// outpost import --plan 與 update --to 的結束碼：和確認時不同，沒有修改任何東西
 const CHANGED: i32 = 3;
 const OUTPOST: &str = "~/.local/share/outpost/lib/outpost";
@@ -100,6 +104,8 @@ pub struct Engine {
     pub store: Store,
     pub logs: Logs,
     pub repo: String,
+    /// 存放 Ubuntu 映像檔的資料夾
+    pub images: PathBuf,
     busy: Mutex<Option<&'static str>>,
     /// 正在寫入的紀錄
     recording: Mutex<Option<String>>,
@@ -165,10 +171,30 @@ fn establish(
     if distro.wsl2 { Ok(()) } else { convert(&distro) }
 }
 
+fn length(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+/// 中斷時接著下載。有進展就繼續，連續三次都沒有進展才放棄；重試沒有用的錯誤立刻回傳
+fn persist(mut attempt: impl FnMut() -> Outcome<(i32, String)>, length: impl Fn() -> u64, wait: impl Fn()) -> Outcome<(i32, String)> {
+    // HTTP 錯誤、寫入失敗、不支援續傳
+    const FINAL: [i32; 3] = [22, 23, CURL_NO_RESUME];
+    let (mut idle, mut reached) = (0, length());
+    loop {
+        let (code, last) = attempt()?;
+        idle = if length() > reached { 0 } else { idle + 1 };
+        reached = length();
+        if code == 0 || FINAL.contains(&code) || idle == 3 {
+            return Ok((code, last));
+        }
+        wait();
+    }
+}
+
 /// 把已經出現的 WSL 配對到建立它的紀錄。回傳要記成未完成的環境，以及還沒出現、要繼續等的紀錄
 fn match_pending(pending: Vec<Pending>, distros: &[Distro], now: u64) -> (Vec<(String, Partial)>, Vec<Pending>) {
     let (mut found, mut waiting) = (Vec::new(), Vec::new());
-    for entry in pending.into_iter().filter(|p| now.saturating_sub(p.at) <= PENDING_LIMIT) {
+    for entry in pending.into_iter().filter(|p| now <= p.until) {
         let distro = distros.iter().find(|d| d.name.eq_ignore_ascii_case(&entry.name) && !entry.existing.contains(&d.guid));
         match distro {
             Some(distro) => found.push((distro.guid.clone(), entry.partial)),
@@ -276,6 +302,15 @@ fn looks_like_error(line: &str) -> bool {
     ["✗", "e:", "error", "fatal", "錯誤", "curl: ("].iter().any(|p| line.starts_with(p))
 }
 
+/// WSL 以系統訊息說明要重新開機，結束碼仍是 0。訊息的語言由 Windows 決定，所以和系統的文字比對
+fn asks_to_restart(line: &str) -> bool {
+    const ERROR_SUCCESS_REBOOT_REQUIRED: i32 = 3010;
+    let words = |text: &str| text.split_whitespace().collect::<String>();
+    let message = io::Error::from_raw_os_error(ERROR_SUCCESS_REBOOT_REQUIRED).to_string();
+    let message = words(message.split(" (os error").next().unwrap_or_default());
+    !message.is_empty() && words(line).contains(&message)
+}
+
 /// 把輸出依換行與歸位字元切成行，去掉控制碼後交給 send
 fn split_lines(mut source: impl Read, send: impl Fn(String)) {
     let mut pending = Vec::new();
@@ -298,12 +333,13 @@ fn split_lines(mut source: impl Read, send: impl Fn(String)) {
 }
 
 impl Engine {
-    pub fn new(app: AppHandle, store: Store, logs: Logs, repo: String) -> Self {
+    pub fn new(app: AppHandle, store: Store, logs: Logs, repo: String, images: PathBuf) -> Self {
         Self {
             app,
             store,
             logs,
             repo,
+            images,
             busy: Mutex::default(),
             recording: Mutex::default(),
             active: Mutex::default(),
@@ -536,13 +572,18 @@ impl Engine {
         if found.as_ref().is_some_and(|d| !unconverted(self.store.get(&d.guid))) {
             return Err(Fault::new("duplicate", &request.name));
         }
+        // 下載時還沒有建立任何東西，停止後不能進入清理，否則會刪掉這段期間自己建立的同名 WSL
+        let image = if found.is_none() { self.image(log)? } else { None };
+        if found.is_none() && wsl::find(&request.name).is_some() {
+            return Err(Fault::new("duplicate", &request.name));
+        }
         let guids = wsl::distros().into_iter().map(|d| d.guid);
         let others: Vec<_> = guids.filter(|guid| found.as_ref().is_none_or(|d| d.guid != *guid)).collect();
         let partial =
             Partial { kind: "create".into(), step: "setup".into(), plan: request.plan.clone(), log: log.id.clone(), ..Partial::default() };
         self.change(|job| job.created = found.is_some());
         let create = || {
-            let distro = self.create(request, log, &others, &partial)?;
+            let distro = self.create(request, log, image.as_deref(), &others, &partial)?;
             self.change(|job| job.created = true);
             Ok(distro)
         };
@@ -563,21 +604,20 @@ impl Engine {
         }
     }
 
-    /// 建立 WSL 並記成未完成的環境。others 是開始之前已有的 WSL
-    fn create(&self, request: &Request, log: &Log, others: &[String], partial: &Partial) -> Outcome<Distro> {
+    /// 建立 WSL 並記成未完成的環境。others 是開始之前已有的 WSL；沒有 image 時由 WSL 自己下載
+    fn create(&self, request: &Request, log: &Log, image: Option<&Path>, others: &[String], partial: &Partial) -> Outcome<Distro> {
         let at = now();
-        self.store.add_pending(Pending { at, name: request.name.clone(), existing: others.to_vec(), partial: partial.clone() })?;
-        let mut args = vec!["--install", DISTRO, "--name", &request.name, "--no-launch"];
+        let until = at + if image.is_some() { IMPORT_LIMIT } else { DOWNLOAD_LIMIT };
+        self.store.add_pending(Pending { at, until, name: request.name.clone(), existing: others.to_vec(), partial: partial.clone() })?;
+        let image = image.map(|path| path.display().to_string());
+        let source = image.as_deref().map_or(vec![DISTRO], |path| vec!["--from-file", path]);
+        let mut args = [&["--install"], &source[..], &["--name", &request.name, "--no-launch"]].concat();
         if !request.plan.location.is_empty() {
             args.extend(["--location", &request.plan.location]);
         }
-        let since = SystemTime::now();
-        let (finished, wait) = mpsc::channel::<()>();
-        let result = std::thread::scope(|scope| {
-            scope.spawn(move || self.watch_download(&request.name, since, &wait));
-            let result = self.check(log, wsl::wsl(&args), &[]);
-            drop(finished);
-            result
+        let result = self.check(log, wsl::wsl(&args), &[]).or_else(|fault| {
+            let restart = image.is_some() && fault.code == "failed" && self.needs_restart(log)?;
+            Err(if restart { Fault::new("reboot", "") } else { fault })
         });
         let created = result.and_then(|()| {
             // 需要重新開機時，wsl --install 回傳成功，但沒有建立
@@ -590,14 +630,67 @@ impl Engine {
         created
     }
 
-    /// 每秒回報 Ubuntu 已下載的大小，直到開始匯入或 finished 關閉。
-    /// wsl.exe 的輸出不接終端機時，結束才會一起送出，紀錄裡看不到下載的訊息
-    fn watch_download(&self, name: &str, since: SystemTime, finished: &mpsc::Receiver<()>) {
-        let folder = std::env::temp_dir();
-        while finished.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) && wsl::find(name).is_none() {
-            let _ = self.app.emit("downloaded", wsl::downloaded(&folder, DISTRO, since));
+    /// --from-file 不檢查 Windows 的功能是否啟用，所以失敗後才檢查。缺少時這個指令會啟用，都有時不做任何事
+    fn needs_restart(&self, log: &Log) -> Outcome<bool> {
+        let mut restart = false;
+        self.run(log, wsl::wsl(&["--install", "--no-distribution"]), &[], false, |line| restart |= asks_to_restart(line))?;
+        Ok(restart)
+    }
+
+    /// 取得 Ubuntu 的映像檔，已經存好的直接使用。由自己下載，因為 wsl --install 用完就刪，也不回報進度。
+    /// 查不到清單也沒有存好的檔案時回傳 None，改由 WSL 下載：它會使用 Windows 的代理設定，curl 不會
+    fn image(&self, log: &Log) -> Outcome<Option<PathBuf>> {
+        let ask = |args: &[&str]| {
+            let output = wsl::system("curl.exe", args, &[]).output().ok().filter(|o| o.status.success())?;
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let manifest = ask(&["-fsSL", "--max-time", "20", image::MANIFEST]);
+        let found = manifest.and_then(|text| image::parse(&text, DISTRO));
+        if found.is_none() {
+            self.write(log, "WARN   Could not read the list of distributions");
         }
-        let _ = self.app.emit("downloaded", None::<u64>);
+        let size = |url: &str| image::content_length(&ask(&["-fsSIL", "--max-time", "20", url])?);
+        let path = image::prepare(&self.images, found.as_ref(), size, |url, part, total| self.fetch_image(log, url, part, total))?;
+        let source = path.as_ref().map_or_else(|| "downloaded by WSL".to_owned(), |path| path.display().to_string());
+        self.write(log, &format!("INFO   Ubuntu image: {source}"));
+        Ok(path)
+    }
+
+    fn fetch_image(&self, log: &Log, url: &str, part: &Path, total: Option<u64>) -> Outcome<()> {
+        // 程式被強制結束時，先前的 curl 可能還在寫入同一個檔案
+        let alone = OpenOptions::new().create(true).append(true).share_mode(0).open(part);
+        match alone {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Err(Fault::new("downloading", "")),
+            other => drop(other?),
+        }
+        self.write(log, &format!("INFO   Downloading {url}"));
+        // 連續一分鐘沒有收到資料才算中斷，慢速的網路可以下載很久。
+        // 不用 --retry：curl 重試時會刪掉這次已經下載的部分
+        let options = ["-fsSL", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60", "-C", "-", "-o"];
+        let attempt = || {
+            let mut last = String::new();
+            let command = wsl::system("curl.exe", &options, &[part, Path::new(url)]);
+            let code = self.run(log, command, &[], false, |l| last = l.to_owned())?;
+            Ok((code, last))
+        };
+        let (finished, wait) = mpsc::channel::<()>();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while wait.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let _ = self.app.emit("downloaded", json!({ "bytes": length(part), "total": total }));
+                }
+                let _ = self.app.emit("downloaded", Value::Null);
+            });
+            let result = persist(attempt, || length(part), || std::thread::sleep(Duration::from_secs(5)));
+            drop(finished);
+            result
+        });
+        let (code, last) = result?;
+        // 伺服器不支援續傳，下次從頭下載
+        if code == CURL_NO_RESUME {
+            std::fs::remove_file(part)?;
+        }
+        if code == 0 { Ok(()) } else { Err(Fault::new("failed", last)) }
     }
 
     fn create_user(&self, request: &Request, log: &Log) -> Outcome<()> {
@@ -927,6 +1020,12 @@ impl Engine {
         })
     }
 
+    /// 刪除存好的 Ubuntu 映像檔，下次建立環境時重新下載
+    pub fn clear_image(&self) -> Outcome<()> {
+        let _busy = self.begin("image")?;
+        Ok(image::clear(&self.images, None)?)
+    }
+
     /// 刪除整個 WSL，包括裡面所有的檔案。guid 是使用者確認時看到的環境，同名但已經換成另一個時不刪除。
     /// 回傳沒有刪掉的檔案
     pub fn delete(&self, name: &str, guid: &str) -> Outcome<Option<String>> {
@@ -1055,9 +1154,38 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_the_restart_message() {
+        let message = |code| io::Error::from_raw_os_error(code).to_string().split(" (os error").next().unwrap().to_owned();
+        assert!(asks_to_restart(&format!("{} ", message(3010))));
+        assert!(!asks_to_restart(&message(0)) && !asks_to_restart(""));
+    }
+
+    #[test]
+    fn interrupted_downloads_continue_while_they_make_progress() {
+        let run = |results: &[(i32, u64)]| {
+            let (calls, size) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let attempt = || {
+                let (code, bytes) = results[calls.get()];
+                calls.set(calls.get() + 1);
+                size.set(bytes);
+                Ok((code, String::new()))
+            };
+            let (code, _) = persist(attempt, || size.get(), || {}).unwrap();
+            (code, calls.get())
+        };
+        assert_eq!(run(&[(28, 1), (28, 2), (56, 3), (18, 4), (0, 5)]), (0, 5));
+        assert_eq!(run(&[(28, 1), (28, 1), (28, 1), (6, 1), (0, 5)]), (6, 4));
+        for code in [22, 23, CURL_NO_RESUME] {
+            assert_eq!(run(&[(code, 1), (0, 5)]), (code, 1));
+        }
+        assert!(persist(|| Err(Fault::new("stopped", "")), || 0, || {}).is_err());
+    }
+
+    #[test]
     fn interrupted_environments_are_found_separately() {
         let entry = |at, name: &str| Pending {
             at,
+            until: 100,
             name: name.into(),
             existing: vec!["{old}".into()],
             partial: Partial { log: format!("{name}.log"), ..Partial::default() },
@@ -1069,7 +1197,7 @@ mod tests {
         assert_eq!(found.iter().map(|(guid, p)| (guid.as_str(), p.log.as_str())).collect::<Vec<_>>(), [("{b}", "second.log")]);
         // 建立之前就有的同名 WSL 不算，繼續等
         assert_eq!(waiting.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["first", "old"]);
-        let (found, waiting) = match_pending(pending(), &listed, PENDING_LIMIT + 10);
+        let (found, waiting) = match_pending(pending(), &listed, 101);
         assert!(found.is_empty() && waiting.is_empty());
     }
 

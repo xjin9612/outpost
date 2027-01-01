@@ -1,4 +1,4 @@
-import { api, listen, type Changes, type Environment, type Fault, type Job, type LogEntry, type Overview, type Plan, type Restored, type Status } from './api.js';
+import { api, listen, type Changes, type Download, type Environment, type Fault, type Job, type LogEntry, type Overview, type Plan, type Restored, type Status } from './api.js';
 import { machine } from './art.js';
 import { askClean, dockerView, endCleaning, pick, pickedKeys, resetDocker, setDocker, showKind, startCleaning, syncAll } from './docker.js';
 import { ago, duration, has, LANGUAGES, list, newer, num, parseVersion, setLanguage, size, stamp, t, when, type Key, type Language } from './i18n.js';
@@ -57,8 +57,12 @@ let plan = emptyPlan();
 let page: Page = 'basic';
 let reached = 0;
 let job: Job | null = null;
-/** Ubuntu 已下載的位元組；沒有在下載時是 null */
-let downloaded: number | null = null;
+/** Ubuntu 的下載進度；沒有在下載時是 null */
+let downloaded: Download | null = null;
+/** Ubuntu 下載完成的比例；匯入時保持不變，進度條才不會後退 */
+let fetched = 0;
+/** 存好的 Ubuntu 映像檔；還沒查到時是 null */
+let image: { size: number; complete: boolean } | null = null;
 let lines: string[] = [];
 let logOpen = false;
 let status: Status | null = null;
@@ -258,7 +262,14 @@ function problem(error: string): string {
     ${code === 'changed' ? '' : `<p>${t('kept')}</p>`}</div>`;
 }
 
-const downloadSize = () => (downloaded === null ? '' : t('downloadSize', { size: size(downloaded) }));
+function downloadSize(): string {
+  if (!downloaded) return '';
+  const { bytes, total } = downloaded;
+  return total ? t('downloadOf', { size: size(bytes), total: size(total), percent: num(Math.floor(bytes / total * 100)) }) : t('downloadSize', { size: size(bytes) });
+}
+
+/** 下載時進度條在建立 WSL 這一步之內跟著前進 */
+const progressValue = ({ index, steps }: Job) => index + (steps[index] === 'setup' ? fetched : 0);
 
 const stepCount = ({ index, steps }: Job) => t('stepCount', { done: num(index), total: num(steps.length) });
 
@@ -275,7 +286,7 @@ function headline(active: Job): string {
   const warnings = items && `<div class="problem"><p>${t('warningTitle')}</p>${items}</div>`;
   const detail = state === 'failed' ? problem(active.error ?? '') : state === 'done' ? `<p>${esc(t('ready', { name: active.name }))}</p>${warnings}`
     : downloaded === null ? '' : `<p id="downloaded">${downloadSize()}</p>`;
-  const bar = state === 'done' ? '' : `<progress max="${active.steps.length}" value="${active.index}" aria-label="${stepCount(active)}"></progress>`;
+  const bar = state === 'done' ? '' : `<progress max="${active.steps.length}" value="${progressValue(active)}" aria-label="${stepCount(active)}"></progress>`;
   return `<div class="status ${state}">${icon(symbol)}${t(state)}</div><h2 aria-live="polite">${esc(currentTask(active))}</h2>
     <p id="elapsed">${elapsed(active)}</p>${bar}${detail}`;
 }
@@ -434,7 +445,14 @@ function settingsView(): string {
   return heading('settings', '', 'return') + panel(`<div class="settings">${setting('lang', Object.entries(LANGUAGES), language)}
     ${setting('theme', [['light', t('light')], ['dark', t('dark')]], theme)}
     <div class="pref entry"><b>${t('wslConfig')}</b><div><span>${t('wslConfigEntry')}</span>${btn('wslconfig', 'openConfig', { icon: 'right' })}</div></div>
+    <div class="pref entry image">${imageText()}</div>
     <div class="pref about">${aboutText()}</div></div>`);
+}
+
+function imageText(): string {
+  const text = image?.size ? t(image.complete ? 'imageSaved' : 'imagePartial', { size: size(image.size) }) : t('imageNone');
+  const action = image?.size ? btn('clearImage', 'deleteImage', { icon: 'trash' }) : '';
+  return `<b tabindex="-1">${t('image')}</b><div><span>${text}</span>${action}</div>`;
 }
 
 function aboutText(): string {
@@ -673,6 +691,16 @@ async function checkInstaller() {
   if (view === 'settings') $<HTMLElement>('.about')!.innerHTML = aboutText();
 }
 
+async function checkImage() {
+  image = await api.savedImage().catch(() => null);
+  const row = $<HTMLElement>('.image');
+  if (view !== 'settings' || !row) return;
+  const focused = row.contains(document.activeElement);
+  row.innerHTML = imageText();
+  // 按鈕可能已經不在，焦點留在這一列
+  if (focused) (row.querySelector<CurioElement>('curio-button')?.$('button') ?? row.querySelector('b'))?.focus();
+}
+
 /** 日誌與設定返回時回到原本的畫面，輸入的內容還在 */
 function aside(target: 'logs' | 'settings' | 'wslconfig', task?: Load) {
   if (!isAside(view)) back = view;
@@ -736,12 +764,16 @@ async function watch() {
       $<CurioTerminal>('curio-terminal')?.write(line);
     }
   });
-  await listen<number | null>('downloaded', bytes => {
-    const toggled = (bytes === null) !== (downloaded === null);
-    downloaded = bytes;
+  await listen<Download | null>('downloaded', next => {
+    const toggled = (next === null) !== (downloaded === null);
+    downloaded = next;
+    if (next?.total) fetched = Math.min(1, next.bytes / next.total);
     const text = $('#downloaded');
     if (toggled) paintJob();
-    else if (text) text.textContent = downloadSize();
+    else if (text && job) {
+      text.textContent = downloadSize();
+      $<HTMLProgressElement>('#headline progress')!.value = progressValue(job);
+    }
   });
   await listen<string>('closing', what => (what === 'job' ? askStop(true) : blockClose()));
 }
@@ -775,6 +807,7 @@ async function startJob(run: () => Promise<void>) {
   try {
     lines = [];
     logOpen = false;
+    fetched = 0;
     await run();
   } catch (error) {
     if (faultCode(error) === 'password') return tell(() => reject('password', 'err_password'));
@@ -866,6 +899,15 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
   settings: () => {
     aside('settings');
     void checkInstaller();
+    void checkImage();
+  },
+  clearImage: async () => {
+    try {
+      await api.clearImage();
+      say(t('imageCleared'));
+    } finally {
+      await checkImage();
+    }
   },
   openWeb: id => api.openWeb(id || null),
   wslconfig: () => {

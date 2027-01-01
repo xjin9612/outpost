@@ -75,6 +75,7 @@ REPLIES = {
     "wsl_setup": {"memory": 32, "processors": 10, "windows": 26200, "installed": True, "wsl": [3, 0, 5],
                   "existing": None, "target": "C:\\Users\\dev\\.wslconfig"},
     "docker_clean": {"removed": 3, "failed": 0, "freed": 4 * GB},
+    "saved_image": {"size": 399 * 1024**2, "complete": True},
     "read_log": ["10:00:00  == node", "10:00:01  curl: (28) timed out", "10:00:02  end"],
 }
 
@@ -277,7 +278,7 @@ class DesktopTest(unittest.TestCase):
         expect(page.locator("#archivePassword")).to_have_count(0)
 
     def test_stopping_explains_whether_the_environment_is_kept(self):
-        for created, before, after in ((False, "從頭開始", "請重新開始"), (True, "已完成的步驟會保留", "")):
+        for created, before, after in ((False, "已經下載的 Ubuntu 會保留", "請重新開始"), (True, "已完成的步驟會保留", "")):
             with self.subTest(created=created):
                 page = self.start()
                 self.send(page, created=created)
@@ -477,21 +478,47 @@ class DesktopTest(unittest.TestCase):
 
     def test_ubuntu_download_is_visible(self):
         page = self.start()
-        headline = page.locator("#headline")
+        headline, bar = page.locator("#headline"), page.locator("#headline progress")
         self.send(page)
         expect(headline).to_contain_text("正在建立 WSL 環境")
-        for megabytes in (0, 210):
-            page.evaluate("bytes => window.send('downloaded', bytes)", megabytes * 1024**2)
-            expect(headline).to_contain_text("正在下載 Ubuntu")
-            expect(headline).to_contain_text(re.compile(rf"已下載 {megabytes}\sMB"))
+        for bytes_, total, text, value in ((0, 400, "已下載 0 MB / 400 MB（0%）", 0), (210, 400, "已下載 210 MB / 400 MB（52%）", 0.525),
+                                           (210, None, "已下載 210 MB", 0.525), (400, 400, "已下載 400 MB / 400 MB（100%）", 1)):
+            with self.subTest(text):
+                page.evaluate("value => window.send('downloaded', value)", {"bytes": bytes_ * 1024**2, "total": total and total * 1024**2})
+                expect(headline).to_contain_text("正在下載 Ubuntu")
+                expect(page.locator("#downloaded")).to_have_text(text.replace(" MB", "\u00a0MB"))
+                self.assertAlmostEqual(bar.evaluate("e => e.value"), value)
         page.evaluate("window.send('downloaded', null)")
         expect(headline).to_contain_text("正在建立 WSL 環境")
         expect(headline).not_to_contain_text("已下載")
+        # 匯入時不後退，換下一步時也不多算
+        self.assertEqual(bar.evaluate("e => e.value"), 1)
+        self.send(page, index=1)
+        self.assertEqual(bar.evaluate("e => e.value"), 1)
+
+    def test_saved_image_can_be_deleted(self):
+        page = self.open(saved_image={"size": 120 * 1024**2, "complete": False})
+        self.click(page, "settings")
+        expect(page.locator(".image")).to_contain_text("還沒完成")
+        page = self.open()
+        self.click(page, "settings")
+        row = page.locator(".image")
+        expect(row).to_contain_text("占用 399")
+        page.evaluate("window.replies.clear_image = { fault: { code: 'busy', detail: '' } }")
+        self.click(page, "clearImage")
+        self.assertNotEqual(page.locator("#message").inner_text(), "")
+        expect(row).to_contain_text("占用 399")
+        page.evaluate("Object.assign(window.replies, { clear_image: null, saved_image: { size: 0, complete: false } })")
+        self.click(page, "clearImage")
+        expect(page.locator("#message")).to_contain_text("已刪除映像檔")
+        expect(row).to_contain_text("建立環境時下載")
+        expect(page.locator('[data-action="clearImage"]')).to_have_count(0)
+        expect(row.locator("b")).to_be_focused()
 
     def test_closing_window_explains_what_happens(self):
         page = self.start()
         page.evaluate("window.send('closing', 'job')")
-        expect(page.locator("#dialog")).to_contain_text("從頭開始")
+        expect(page.locator("#dialog")).to_contain_text("已經下載的 Ubuntu 會保留")
         self.send(page, index=8)
         expect(page.locator("#dialog")).to_contain_text("「Java」重新執行")
         self.click(page, "dismiss")

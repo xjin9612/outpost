@@ -44,7 +44,10 @@ pub struct Plan {
 /// 正在建立、還沒有識別碼的 WSL
 #[derive(Deserialize, Serialize)]
 pub struct Pending {
+    /// 同名的紀錄以它分辨
     pub at: u64,
+    /// 超過這個時間才出現的同名 WSL，不當作是桌面版建立的
+    pub until: u64,
     pub name: String,
     pub existing: Vec<String>,
     pub partial: Partial,
@@ -133,7 +136,7 @@ mod tests {
         fs::write(store.file("{a}"), "{}").unwrap();
         store.update("{a}", |r| r.last_backup = Some(5)).unwrap();
         for (at, name) in [(1, "x"), (2, "y")] {
-            store.add_pending(Pending { at, name: name.into(), existing: vec![], partial: Partial::default() }).unwrap();
+            store.add_pending(Pending { at, until: 0, name: name.into(), existing: vec![], partial: Partial::default() }).unwrap();
         }
         assert_eq!(store.guids(), ["{a}"]);
         assert_eq!(store.get("{a}").unwrap().last_backup, Some(5));
