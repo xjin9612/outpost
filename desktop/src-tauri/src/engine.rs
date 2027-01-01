@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 
 const DISTRO: &str = "Ubuntu-26.04";
@@ -518,7 +518,14 @@ impl Engine {
         if !request.plan.location.is_empty() {
             args.extend(["--location", &request.plan.location]);
         }
-        let result = self.check(log, wsl::wsl(&args), &[]);
+        let since = SystemTime::now();
+        let (finished, wait) = mpsc::channel::<()>();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(move || self.watch_download(&request.name, since, &wait));
+            let result = self.check(log, wsl::wsl(&args), &[]);
+            drop(finished);
+            result
+        });
         let created = result.and_then(|()| {
             // 需要重新開機時，wsl --install 回傳成功，但沒有建立
             let distro = wsl::find(&request.name).ok_or_else(|| Fault::new("reboot", ""))?;
@@ -527,6 +534,16 @@ impl Engine {
         });
         self.store.set_pending(None)?;
         created
+    }
+
+    /// 每秒回報 Ubuntu 已下載的大小，直到開始匯入或 finished 關閉。
+    /// wsl.exe 的輸出不接終端機時，結束才會一起送出，紀錄裡看不到下載的訊息
+    fn watch_download(&self, name: &str, since: SystemTime, finished: &mpsc::Receiver<()>) {
+        let folder = std::env::temp_dir();
+        while finished.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) && wsl::find(name).is_none() {
+            let _ = self.app.emit("downloaded", wsl::downloaded(&folder, DISTRO, since));
+        }
+        let _ = self.app.emit("downloaded", None::<u64>);
     }
 
     fn create_user(&self, request: &Request, log: &Log) -> Outcome<()> {

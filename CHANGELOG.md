@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Desktop app
+- Shows a progress bar with the number of steps done
+- Shows how much of Ubuntu has been downloaded while the WSL environment is being created
+
 ## [1.0.0] - 2027-01-01
 
 First release.
