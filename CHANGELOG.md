@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Shows a progress bar with the number of steps done
 - Shows how much of Ubuntu has been downloaded while the WSL environment is being created
 - Marks Docker as skipped when another WSL already runs a Docker service, and explains how to install it later
+- Renames the two logs to "Log of this run" and "Log history". The history opens the current run when you come from the progress page
 
 ### Fixed
 - The environment details no longer list fnm's download folder as a Node.js version
