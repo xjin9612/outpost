@@ -1203,6 +1203,12 @@ $<HTMLDialogElement>('#dialog')!.addEventListener('close', event => {
   box.replaceChildren();
 });
 
+// 不顯示 WebView2 的瀏覽器選單，也不讓快捷鍵重新整理或列印，重新整理會清掉輸入的內容
+document.addEventListener('contextmenu', event => event.preventDefault());
+document.addEventListener('keydown', event => {
+  if (event.key === 'F5' || (event.ctrlKey && !event.altKey && ['r', 'p'].includes(event.key.toLowerCase()))) event.preventDefault();
+});
+
 document.addEventListener('keydown', event => {
   const element = event.target as CurioElement;
   if (event.isComposing || event.key !== 'Enter' || !element.matches('curio-field')) return;
