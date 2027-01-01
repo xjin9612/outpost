@@ -809,6 +809,61 @@ class DesktopTest(unittest.TestCase):
             buttons = page.locator(".pref curio-button").evaluate_all("all => all.map(e => Math.round(e.$('button').getBoundingClientRect().width))")
             self.assertEqual((len(buttons), len(set(buttons))), (3, 1), buttons)
 
+    def test_submitted_job_cannot_look_cancelled(self):
+        page = self.open(start={"wait": True})
+        self.click(page, "update")
+        self.fill(page, password="right")
+        self.click(page, "startUpdate")
+        page.wait_for_function("window.waiting?.length")
+        for where in ("footer", ".heading"):
+            page.locator(f'{where} [data-action="home"] button').click()
+            expect(page.locator("h1")).to_have_text("更新")
+            expect(page.locator("#message")).to_contain_text("還在處理")
+        # 已經開始、還沒讀到狀態時也一樣
+        page.evaluate("window.replies.job = { wait: true }")
+        self.answer(page, 0, None)
+        page.wait_for_function("window.waiting.length > 1")
+        page.locator('.heading [data-action="home"] button').click()
+        expect(page.locator("h1")).to_have_text("更新")
+        self.answer(page, 1, job(kind="update"))
+        expect(page.locator("h1")).to_have_text("更新進度")
+        expect(page.locator("#message")).to_have_text("")
+
+        # 對話框裡的「取消」與 Esc 也一樣；沒有開始時可以再取消
+        page = self.open(start={"wait": True})
+        self.click(page, "details")
+        self.click(page, "tool:python")
+        self.fill(page, password="wrong")
+        self.click(page, "startTool:python")
+        page.wait_for_function("window.waiting?.length")
+        cancel = page.locator('#dialog [data-action="dismiss"] button')
+        expect(cancel).to_be_disabled()
+        # 連按，以及焦點離開對話框之後再按
+        for key in ("Escape",) * 4 + ("Tab", "Escape", "Escape", "Escape"):
+            page.keyboard.press(key)
+            page.wait_for_timeout(50)
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(50)
+        expect(page.locator("#dialog")).to_be_visible()
+        self.answer(page, 0, {"code": "password", "detail": ""}, "reject")
+        expect(page.locator("#password")).to_have_attribute("error", re.compile("."))
+        page.keyboard.press("Escape")
+        expect(page.locator("#dialog")).to_be_hidden()
+
+        # 檢查安裝位置時也不能離開，否則會清掉要送出的內容
+        page = self.open(check_location={"wait": True})
+        self.click(page, "create")
+        self.click(page, "move")
+        self.fill(page, archive="E:\\move.tar.gz", location="D:\\dev")
+        self.click(page, "startMove")
+        page.wait_for_function("window.waiting?.length")
+        page.locator('footer [data-action="home"] button').click()
+        expect(page.locator("h1")).to_have_text("從搬移檔建立")
+        page.evaluate("job => { window.replies.job = job }", job(kind="move", steps=["setup", "check"]))
+        self.answer(page, 0, True)
+        expect(page.locator("h1")).to_have_text("安裝進度")
+
     def test_dot_is_visible_in_high_contrast(self):
         page = self.open()
         self.click(page, "settings")
