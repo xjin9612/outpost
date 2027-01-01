@@ -106,14 +106,16 @@ export function say(text: string) {
 
 interface DialogOptions {
   title: string;
+  /** 標題裡有按鈕時的 HTML；title 仍是念出來的文字 */
+  titleHtml?: string;
   body: string;
   actions: string;
   focus: string;
 }
 
-export function dialog({ title, body, actions, focus }: DialogOptions) {
+export function dialog({ title, titleHtml = esc(title), body, actions, focus }: DialogOptions) {
   const box = $<HTMLDialogElement>('#dialog')!;
-  box.innerHTML = `<h2 id="dialogTitle">${esc(title)}</h2>${body}<div class="line">${actions}</div>`;
+  box.innerHTML = `<h2 id="dialogTitle" aria-label="${esc(title)}">${titleHtml}</h2>${body}<div class="line">${actions}</div>`;
   if (!box.open) box.showModal();
   $(`#dialog ${focus}`)?.$('button, input').focus();
 }

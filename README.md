@@ -26,7 +26,7 @@ The desktop app is available in English and Traditional Chinese. Messages from t
 
 ### Desktop app
 
-Download `outpost-setup.exe` from the [latest release](https://github.com/xjin9612/outpost/releases/latest), install it and press "Create environment". It also handles updates, backup, restore, disk compaction, Docker cleanup and creating a `.wslconfig`; see [the desktop app](docs/spec/12-desktop.md).
+Download `outpost-setup.exe` from the [latest release](https://github.com/xjin9612/outpost/releases/latest), install it and press "Create environment". It also handles updates, backup, restore, disk compaction, Docker cleanup, deleting environments and creating a `.wslconfig`; see [the desktop app](docs/spec/12-desktop.md).
 
 The installer is not signed, so Windows SmartScreen shows a warning. Click "More info", then "Run anyway".
 

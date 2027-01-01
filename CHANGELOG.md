@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `wcopy` and `wpaste` copy text to and from the Windows clipboard
 
 ### Desktop app
+- Deletes an environment after you type its name, and tells you when its files could not be deleted
 - Turns off the browser's right-click menu and the shortcuts for reload and print
 - Shows a progress bar with the number of steps done
 - Shows how much of Ubuntu has been downloaded while the WSL environment is being created

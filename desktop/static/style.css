@@ -57,6 +57,7 @@ main{padding:24px 0;display:flex;flex-direction:column;height:100dvh;min-height:
 .hero>div,.jobtop>div,.restoreGrid>div{min-width:0}
 .hero h2{font-size:32px;letter-spacing:-1px;line-height:1.2}
 .os{color:var(--muted);margin:8px 0 24px;gap:12px;font-size:14px;flex-wrap:wrap}
+.start{display:flex;flex-wrap:wrap;gap:8px}
 .os i{width:4px;height:4px;background:currentColor;border-radius:50%}
 .machine{width:46%;max-width:300px;color:light-dark(#669887,#518c79);flex:none}
 .facts{border-block:1px solid var(--line)}
@@ -305,7 +306,14 @@ main:has(.wslconfig)~.message{bottom:112px}
 #dialog{width:min(480px,calc(100vw - 48px));padding:24px;border:1px solid var(--line);border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 2px 8px #1018201c,0 20px 60px #10182029}
 #dialog::backdrop{background:#10182066}
 #dialog p{margin:12px 0 24px}
+#dialog h2{overflow-wrap:anywhere}
+.copy{display:inline-grid;place-items:center;width:24px;height:24px;margin:0 2px;padding:0;border:0;border-radius:4px;background:none;color:var(--muted);vertical-align:-2px;cursor:pointer}
+.copy:hover{background:var(--hover);color:var(--ink)}
+.copy svg{width:16px;height:16px}
 #dialog .line{justify-content:flex-end}
+#dialog .warn{margin:16px 0}
+#dialog .warn p{margin:0}
+.facing{margin-bottom:20px}
 @media(min-width:1400px){
   .toolGrid{grid-template-columns:1fr 1fr}
   .hero{justify-content:flex-start;gap:clamp(64px,8vw,160px)}

@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -159,6 +159,28 @@ fn establish(
     }
     let distro = created?;
     if distro.wsl2 { Ok(()) } else { convert(&distro) }
+}
+
+fn same(found: Option<Distro>, guid: &str) -> Option<Distro> {
+    found.filter(|d| d.guid == guid)
+}
+
+/// 取消註冊並移除環境的紀錄，失敗時保留紀錄。
+/// 檔案被其他程式占用時，WSL 仍回報成功，所以回傳還留著的虛擬硬碟或 WSL 1 的檔案
+fn unregistered(
+    store: &Store,
+    distro: &Distro,
+    unregister: impl FnOnce() -> Outcome<()>,
+    listed: impl FnOnce() -> bool,
+) -> Outcome<Option<PathBuf>> {
+    unregister()?;
+    if listed() {
+        return Err(Fault::new("failed", ""));
+    }
+    store.remove(&distro.guid);
+    let files = if distro.wsl2 { distro.disk.clone() } else { distro.disk.with_file_name("rootfs") };
+    // 查不到時當作還在，由使用者確認
+    Ok(Some(files).filter(|path| path.try_exists().unwrap_or(true)))
 }
 
 /// outpost status 的結果中，狀態是 state 的步驟
@@ -884,6 +906,21 @@ impl Engine {
         })
     }
 
+    /// 刪除整個 WSL，包括裡面所有的檔案。guid 是使用者確認時看到的環境，同名但已經換成另一個時不刪除。
+    /// 回傳沒有刪掉的檔案
+    pub fn delete(&self, name: &str, guid: &str) -> Outcome<Option<String>> {
+        self.recorded("delete", name, |log| {
+            let distro = same(wsl::find(name), guid).ok_or_else(|| Fault::new("gone", name))?;
+            let unregister = || self.check(log, wsl::wsl(&["--unregister", &distro.name]), &[]);
+            let left = unregistered(&self.store, &distro, unregister, || same(wsl::find(name), guid).is_some())?;
+            let left = left.map(|path| path.display().to_string());
+            if let Some(path) = &left {
+                self.write(log, &format!("WARN   Could not delete {path}"));
+            }
+            Ok(left)
+        })
+    }
+
     /// sparse 是使用者確認時的模式；兩種模式的影響不同，已經改變時不執行
     pub fn compact(&self, name: &str, sparse: bool) -> Outcome<()> {
         self.recorded("compact", name, |log| {
@@ -994,6 +1031,33 @@ mod tests {
         assert!(unconverted(record("create", "setup")));
         assert!(!unconverted(record("create", "user")) && !unconverted(record("update", "setup")));
         assert!(!unconverted(Some(Record::default())) && !unconverted(None));
+    }
+
+    #[test]
+    fn deletes_only_the_confirmed_environment() {
+        let found = || Some(Distro { guid: "{a}".into(), name: "dev".into(), disk: "x".into(), wsl2: true });
+        assert!(same(found(), "{a}").is_some());
+        assert!(same(found(), "{b}").is_none() && same(None, "{a}").is_none());
+    }
+
+    #[test]
+    fn deleting_reports_what_is_left() {
+        let folder = std::env::temp_dir().join(format!("outpost-delete-{}", std::process::id()));
+        let store = Store::new(&folder).unwrap();
+        let disk = folder.join("ext4.vhdx");
+        let distro = |wsl2| Distro { guid: "{a}".into(), name: "dev".into(), disk: disk.clone(), wsl2 };
+        store.update("{a}", |_| {}).unwrap();
+        // 取消註冊失敗，或回報成功但仍在清單裡時，環境還在，要保留紀錄
+        assert!(unregistered(&store, &distro(true), || Err(Fault::new("failed", "")), || false).is_err());
+        assert!(unregistered(&store, &distro(true), || Ok(()), || true).is_err());
+        assert!(store.get("{a}").is_some());
+        assert_eq!(unregistered(&store, &distro(true), || Ok(()), || false).unwrap(), None);
+        assert!(store.get("{a}").is_none());
+        std::fs::write(&disk, "").unwrap();
+        std::fs::create_dir(folder.join("rootfs")).unwrap();
+        assert_eq!(unregistered(&store, &distro(true), || Ok(()), || false).unwrap(), Some(disk.clone()));
+        assert_eq!(unregistered(&store, &distro(false), || Ok(()), || false).unwrap(), Some(folder.join("rootfs")));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

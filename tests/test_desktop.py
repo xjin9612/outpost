@@ -39,7 +39,7 @@ window.send = (event, payload) => window.handlers[event]({ payload });
 
 
 def environment(name="outpost", **values):
-    return {"name": name, "running": True, "size": 12 * GB, "version": "v1.0.0", "lastBackup": None, "partial": None, **values}
+    return {"name": name, "guid": f"{{{name}}}", "folder": f"D:\\WSL\\{name}", "running": True, "size": 12 * GB, "version": "v1.0.0", "lastBackup": None, "partial": None, **values}
 
 
 def job(**values):
@@ -363,6 +363,77 @@ class DesktopTest(unittest.TestCase):
         self.click(page, "logs")
         self.assertEqual(self.calls(page, "read_log")[-1], {"id": "1-create-dev.log"})
         expect(page.locator(".logRail [data-current=true]")).to_contain_text("建立 dev")
+
+    def test_delete_needs_the_exact_name(self):
+        overview = {**REPLIES["overview"], "environments": [environment(), environment("dev")]}
+        page = self.open(overview=overview, delete={"wait": True})
+        self.click(page, "env:dev")
+        self.click(page, "askDelete")
+        expect(page.get_by_role("dialog", name="要刪除「dev」嗎？", exact=True)).to_be_visible()
+        for text in ("無法復原", "D:\\WSL\\dev", "12 GB", "還沒備份"):
+            expect(page.locator("#dialog")).to_contain_text(text.replace(" GB", "\u00a0GB"))
+        for wrong in ("", "outpost", "DEV"):
+            self.fill(page, confirmName=wrong)
+            page.locator("#dialog .danger button").click()
+            expect(page.locator("#confirmName")).to_have_attribute("error", "請輸入 dev。")
+        self.assertEqual(self.calls(page, "delete"), [])
+        self.fill(page, confirmName="de")
+        copy = page.locator("#dialog .copy")
+        copy.click()
+        expect(copy).to_have_accessible_name("已複製環境名稱")
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()"), "dev")
+        # 輸入錯的內容也要能直接貼上換掉
+        page.keyboard.press("Control+v")
+        self.assertEqual(page.locator("#confirmName input").input_value(), "dev")
+        # 取消後再打開，要重新輸入
+        self.fill(page, confirmName="dev")
+        self.click(page, "dismiss")
+        self.click(page, "askDelete")
+        page.locator("#dialog .danger button").click()
+        self.assertEqual(self.calls(page, "delete"), [])
+        self.fill(page, confirmName="dev")
+        page.locator("#dialog .danger button").click()
+        expect(page.locator("[aria-busy=true]")).to_contain_text("正在刪除 dev")
+        self.assertEqual(self.calls(page, "delete"), [{"name": "dev", "guid": "{dev}"}])
+        page.evaluate("window.replies.overview.environments.pop()")
+        self.answer(page, 0, None)
+        expect(page.locator("#message")).to_have_text("已刪除 dev。")
+        expect(page.locator(".hero h2")).to_have_text("outpost")
+
+    def test_delete_reports_after_returning_from_history(self):
+        for left, shown in ((None, "已刪除 dev。"), ("D:\\WSL\\dev\\ext4.vhdx", "D:\\WSL\\dev\\ext4.vhdx")):
+            for aside in (False, True):
+                with self.subTest(left=left, aside=aside):
+                    running = {"id": "3-delete-dev.log", "kind": "delete", "name": "dev", "at": 0, "state": "working"}
+                    page = self.open(overview={**REPLIES["overview"], "environments": [environment("dev"), environment()]}, delete={"wait": True},
+                                     list_logs=[running, *REPLIES["list_logs"]])
+                    self.click(page, "askDelete")
+                    self.fill(page, confirmName="dev")
+                    page.locator("#dialog .danger button").click()
+                    page.wait_for_function("window.waiting?.length")
+                    if aside:
+                        self.click(page, "logs")
+                        expect(page.locator(".logRail")).to_contain_text("刪除 dev")
+                        expect(page.locator(".logRail")).to_contain_text("處理中")
+                    page.evaluate("window.replies.overview.environments.shift()")
+                    self.answer(page, 0, left)
+                    if aside:
+                        self.click(page, "return")
+                    expect(page.locator("#dialog" if left else "#message")).to_contain_text(shown)
+                    if left:
+                        expect(page.locator("#dialog")).to_contain_text("檔案可能還在")
+                    expect(page.locator(".hero h2")).to_have_text("outpost")
+
+    def test_failed_delete_keeps_the_environment(self):
+        partial = {"kind": "create", "step": "java", "log": "1-create-dev.log", "plan": {"archive": ""}}
+        # WSL 1 查不到大小
+        page = self.open(overview={**REPLIES["overview"], "environments": [environment("dev", partial=partial, size=None)]}, delete={"fault": {"code": "gone", "detail": "dev"}})
+        self.click(page, "askDelete")
+        expect(page.locator("#dialog")).to_contain_text("無法取得")
+        self.fill(page, confirmName="dev")
+        page.locator("#confirmName input").press("Enter")
+        expect(page.locator("#message")).to_contain_text("找不到這個環境")
+        expect(page.locator(".work h2")).to_have_text("dev")
 
     def test_browser_menu_and_shortcuts_are_disabled(self):
         page = self.open()
