@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-01
+
 ### Commands
 - `shot` saves the screenshot on the Windows clipboard to `~/Screenshots` and prints its path. `~/Screenshots` links to the Windows screenshots folder
 - `wcopy` and `wpaste` copy text to and from the Windows clipboard
@@ -47,5 +49,6 @@ First release.
 - Suggests a `.wslconfig` that suits your PC and how you use it. It never changes your existing file
 - Every operation keeps a log that you can read in the app
 
-[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/xjin9612/outpost/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/xjin9612/outpost/releases/tag/v1.0.0
