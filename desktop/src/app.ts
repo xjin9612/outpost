@@ -409,14 +409,19 @@ function updateView(): string {
     <div class="mt">${field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' })}</div>`, primary('startUpdate', 'startUpdate', 'update'));
 }
 
+const sparseOff = () => `wsl --terminate ${current}; wsl --manage ${current} --set-sparse false`;
+
 function compactView(): string {
   if (compacting) return secondary('compact', `<div class="status working">${icon('compact')}${t(disk?.sparse ? 'trimming' : 'compacting')}</div>${warn('compactBusy')}`);
   if (!disk) return starting('compact');
   const free = Math.max(0, disk.size - disk.used);
   const part = disk.size ? Math.min(100, disk.used / disk.size * 100) : 100;
   const amount = (key: Key, bytes: number, cls = '') => `<p class="${cls}"><span>${t(key)}</span><b>${size(bytes)}</b></p>`;
+  const sparse = `${note('trimNote')}<div class="warn mt">${note('sparseRisk', 'warn', { size: size(disk.size) })}
+    <p class="mt">${t('sparseSteps')}</p>
+    <div class="line command"><code>${esc(sparseOff())}</code>${small('copySparse', 'copy', 'copy')}</div></div>`;
   return secondary('compact', `<div class="meter" aria-hidden="true"><i style="width:${part.toFixed(1)}%"></i></div>
-    <div class="legend">${amount('actual', disk.used, 'used')}${amount('reclaim', free, 'free')}${amount('virtual', disk.size)}</div>${disk.sparse ? note('trimNote') : warn('stopWarn')}`,
+    <div class="legend">${amount('actual', disk.used, 'used')}${amount('reclaim', free, 'free')}${amount('virtual', disk.size)}</div>${disk.sparse ? sparse : warn('stopWarn')}`,
     btn('home', 'cancel') + primary('goCompact', disk.sparse ? 'goTrim' : 'goCompact', 'compact'));
 }
 
@@ -1118,6 +1123,9 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
   compact: () => {
     disk = null;
     void go('compact', load(() => api.disk(current), next => (disk = next)));
+  },
+  copySparse: async () => {
+    await navigator.clipboard.writeText(sparseOff()).then(() => say(t('commandCopied')), () => say(t('commandCopyFailed')));
   },
   goCompact: async () => {
     compacting = true;

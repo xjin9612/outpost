@@ -1191,7 +1191,13 @@ class DesktopTest(unittest.TestCase):
         page = self.open(disk={"size": 12 * GB, "used": 9 * GB, "sparse": True}, compact={"wait": True})
         self.click(page, "compact")
         expect(page.locator("main")).to_contain_text("執行中的程式不受影響")
-        self.assertNotIn("停止", page.locator("main").inner_text())
+        expect(page.locator('[data-action="goCompact"]')).to_have_attribute("label", "釋放空間")
+        self.click(page, "copySparse")
+        command = "wsl --terminate outpost; wsl --manage outpost --set-sparse false"
+        expect(page.locator(".warn code")).to_have_text(command)
+        # 關閉時已釋放的空間會重新占用
+        expect(page.locator("main .warn")).to_contain_text(re.compile(r"占滿 12\sGB，請確認磁碟空間足夠"))
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()"), command)
         self.click(page, "goCompact")
         expect(page.locator("main")).to_contain_text("正在釋放空間")
         self.answer(page, 0, None)
@@ -2082,7 +2088,7 @@ ignoredPorts=3000,3001
         overflow = """() => [document.documentElement, ...document.querySelectorAll('.panel, .work, .rail, .scroller, .heading, .editor, footer, .facts > div, .toolRow, .picks li')]
           .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className || e.tagName)"""
         shots = os.environ.get("SHOTS")
-        for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "whole", "move", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
+        for view in ("home", "create", "tools", "extras", "details", "update", "compact", "sparse", "backup", "restore", "whole", "move", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
             with self.subTest(locale=locale, size=size, view=view):
                 page = self.open(locale, size, scheme, job=job(index=8, state="failed", error="E: Unable to fetch", finished=9000) if view == "failed" else None)
                 if view in ("create", "tools", "extras"):
@@ -2092,6 +2098,9 @@ ignoredPorts=3000,3001
                 elif view == "restore":
                     self.click(page, "backup")
                     page.locator("curio-tabs [role=tab]").nth(1).click()
+                elif view == "sparse":
+                    page.evaluate("window.replies.disk.sparse = true")
+                    self.click(page, "compact")
                 elif view == "whole":
                     self.click(page, "backup")
                     page.locator("curio-tabs [role=tab]").nth(2).click()
