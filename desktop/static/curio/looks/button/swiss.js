@@ -9,7 +9,8 @@ Curio.look('button', 'swiss', {
     .second:hover,.quiet:hover{background:var(--hover);color:var(--ink)}
     @media(prefers-reduced-motion:no-preference){.k:active{transform:scale(.97)}}
     .k:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-    :host(.wide) .k,:host(.wide) .w{width:100%;display:grid}
+    .k:not(.only){width:100%}
+    :host(.wide) .w{width:100%;display:grid}
     :host(.nav) .k{box-shadow:none;justify-items:start;text-align:start;padding:12px 16px;background:var(--subtle);min-height:64px}
     :host(.nav) .n{gap:12px;width:100%}
     :host(.nav) .t{font-size:14px}
@@ -23,6 +24,7 @@ Curio.look('button', 'swiss', {
     :host(.env) .t{white-space:nowrap}
     .dot{border:1.5px solid currentColor;width:8px;height:8px;border-radius:50%}
     .dot.run{background:var(--green);border-color:var(--green)}
+    .dot.wait{background:var(--amber);border-color:var(--amber)}
     .arrow{margin-left:auto;display:grid}
     .arrow svg{width:16px;height:16px}
     :host(.end) .n{flex-direction:row-reverse}

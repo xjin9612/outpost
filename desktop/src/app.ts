@@ -3,8 +3,8 @@ import { machine } from './art.js';
 import { askClean, dockerView, endCleaning, pick, pickedKeys, resetDocker, setDocker, showKind, startCleaning, syncAll } from './docker.js';
 import { ago, duration, has, LANGUAGES, list, newer, num, parseVersion, setLanguage, size, stamp, t, when, type Key, type Language } from './i18n.js';
 import {
-  $, $$, btn, button, checks, closeDialog, context, count, dialog, esc, field, heading, icon, inline, nav, note, pair, panel, primary, reject, row,
-  say, segment, small, waiting, warn, working,
+  $, $$, btn, busy, button, checks, closeDialog, command, context, count, dialog, esc, field, group, heading, icon, inline, mark, nav, note, pair, panel, primary,
+  reject, row, say, segment, small, tick, waiting, warn, working,
 } from './ui.js';
 import { answerSwitch, answerUse, configFile, hasNewer, savedSetup, setSetup, syncWsl, waitForSetup, wslView } from './wslview.js';
 
@@ -37,6 +37,7 @@ const ERROR_LINES = 20;
 const KEPT_FOLDER = '~/.local/state/outpost/';
 /** 提醒附上的指令 */
 const REPAIRS: Record<string, string> = {
+  warn_ssh: 'outpost import-ssh',
   warn_links: 'for f in ~/win ~/Downloads ~/Screenshots; do [ -e "$f" ] || rm -f "$f"; done; outpost update --only shell',
 };
 
@@ -79,6 +80,10 @@ let exporting = false;
 let exported = 0;
 /** 正在刪除的環境名稱 */
 let deleting = '';
+/** 壓縮、匯出、刪除與清理 Docker 開始的時間 */
+let startedAt = 0;
+/** 打開目前畫面的時間，用來顯示讀取資料等了多久 */
+let openedAt = 0;
 let backupPage: BackupPage = 'save';
 let backupPlan = { folders: [] as string[], selected: [] as string[], exclude: [] as string[], keys: false, adding: false, expanded: false };
 /** 建立好的備份檔，以及略過的項目 */
@@ -132,23 +137,24 @@ function frame() {
 }
 
 function homeView(): string {
-  if (deleting) return heading('home', '', '') + waiting(t('deleting', { name: deleting }));
+  if (deleting) return heading('home', '', '') + waiting(t('deleting', { name: deleting }), startedAt);
   // 剛建立的環境還不在清單裡，這時顯示別的環境會讓操作對象和畫面不同
   const missing = current !== '' && !data.environments.some(e => e.name === current);
   if (!loaded || missing) return heading('home', '', '') + waiting(t('loading'));
   if (data.wsl !== 'ok') {
     const old = data.wsl === 'old';
     return heading('home', '', '') + panel(`<div class="empty">${machine()}<h2>${t(old ? 'oldWSL' : 'noWSL')}</h2>
-      <p>${t(old ? 'oldWSLHint' : 'noWSLHint')}</p><code>${old ? 'wsl --update' : 'wsl --install --no-distribution'}</code>
+      <p>${t(old ? 'oldWSLHint' : 'noWSLHint')}</p>${command(old ? 'wsl --update' : 'wsl --install --no-distribution')}
       ${btn('home', 'recheck', { icon: 'refresh' })}</div>`);
   }
   const env = environment();
   if (!env) {
-    return heading('home', '', '') + panel(`<div class="empty">${machine()}<h2>${t('empty')}</h2><p>${t('emptyHint')}</p>${primary('create', 'create', 'plus')}${btn('move', 'fromFile', { icon: 'folder', kind: 'quiet' })}</div>`);
+    return heading('home', '', '') + panel(`<div class="empty">${machine()}<h2>${t('empty')}</h2><p>${t('emptyHint')}</p>
+      ${group(primary('create', 'create', 'plus') + btn('move', 'fromFile', { icon: 'folder', kind: 'quiet' }), 'stack')}</div>`);
   }
   const state = (e: Environment) => t(e.importing ? 'importing' : e.partial ? 'unfinished' : e.running ? 'running' : 'stopped');
   const items = data.environments.map(e =>
-    nav(`env:${e.name}`, e.name, { note: state(e), icon: 'cube', selected: e === env, dot: e.running ? 'run' : 'off' }));
+    nav(`env:${e.name}`, e.name, { note: state(e), icon: 'cube', selected: e === env, dot: e.partial ? 'wait' : e.running ? 'run' : 'off' }));
   const rail = `<nav class="rail"><h2>${t('local')}${count(items.length)}</h2>${items.join('')}</nav>`;
   // 清單讀完之前，停在哪一步、要不要輸入備份密碼都可能已經不同
   const form = env.partial && (unread ? working(t('loading')) : unfinished(env, env.partial));
@@ -160,7 +166,7 @@ function unfinished(env: Environment, partial: NonNullable<Environment['partial'
   const remove = btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' });
   if (env.importing) {
     return `<article class="work"><div class="scroller"><h2>${esc(env.name)}</h2><div class="status working mt">${icon('package')}${t('importing')}</div>
-      <p class="mt">${t('importingHint')}</p></div><footer>${remove}${btn('showLog', 'showLog', { icon: 'log' })}</footer></article>`;
+      <p class="mt">${t('importingHint')}</p></div><footer>${remove}${group(btn('showLog', 'showLog', { icon: 'log' }))}</footer></article>`;
   }
   const archive = partial.plan.archive && !partial.restored ? field('archivePassword', { label: 'archivePass', password: true }) : '';
   const account = BEFORE_ACCOUNT.includes(partial.step)
@@ -170,7 +176,7 @@ function unfinished(env: Environment, partial: NonNullable<Environment['partial'
   return `<article class="work"><div class="scroller"><h2>${esc(env.name)}</h2>${warn('stoppedHint', { step: name(partial.step) })}
     <p class="mt">${t('resumeHint')}</p>
     <div class="mt">${secrets}</div></div>
-    <footer>${remove}${btn('showLog', 'showLog', { icon: 'log' })}${primary('resume', 'resume', 'right', 'end')}</footer></article>`;
+    <footer>${remove}${group(btn('showLog', 'showLog', { icon: 'log' }) + primary('resume', 'resume', 'right', 'end'))}</footer></article>`;
 }
 
 function overview(env: Environment): string {
@@ -182,7 +188,7 @@ function overview(env: Environment): string {
     ? button('update', t('upgrade', { v: latest }), { icon: 'update', cls: 'soft wide' })
     : `<span class="ok">${latest ? icon('circle') + t('latest') : ''}</span>`;
   return `<article class="overview"><div class="hero"><div><h2>${esc(env.name)}</h2><div class="os">Ubuntu 26.04 LTS<i></i>WSL 2<i></i>${t(env.running ? 'running' : 'stopped')}</div>
-    <div class="start">${primary('terminal', 'terminal', 'terminal')}${btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' })}</div></div>${machine()}</div>
+    ${group(primary('terminal', 'terminal', 'terminal') + btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' }))}</div>${machine()}</div>
     <div class="facts">
       ${fact('package', 'version', known ? env.version! : t('unknown'), upgrade)}
       ${fact('drive', 'used', diskSize(env), btn('compact', 'compactShort', { icon: 'compact', cls: 'soft wide' }))}
@@ -207,10 +213,11 @@ function createView(): string {
     const [title, symbol] = titles[target];
     return nav(`page:${target}`, t(title), { note: pageNote(target), icon: i < at ? 'circle' : symbol, selected: i === at, disabled: i > reached });
   });
-  const footer = (at ? btn('prev', 'prev', { icon: 'back' }) : btn('move', 'fromFile', { icon: 'folder', kind: 'quiet' }) + btn('home', 'cancel'))
-    + (page === 'review' ? primary('install', 'install', 'download') : primary('next', 'next', 'right', 'end'));
+  const footer = (at ? '' : btn('move', 'fromFile', { icon: 'folder', kind: 'quiet' }))
+    + group((at ? btn('prev', 'prev', { icon: 'back' }) : btn('home', 'cancel'))
+      + (page === 'review' ? primary('install', 'install', 'download') : primary('next', 'next', 'right', 'end')));
   const step = `<span class="stepOf">${t('stepOf', { a: num(at + 1), b: num(PAGES.length) })}</span>`;
-  return heading('create', step) + panel(`<nav class="rail createNav">${items.join('')}</nav>
+  return heading('create', step) + panel(`<nav class="rail createNav">${items.join('')}<div id="order" ${reached < PAGES.length - 1 ? '' : 'hidden'}>${note('inOrder')}</div></nav>
     <article class="work ${page}"><div class="scroller"><h2 tabindex="-1">${t(page)}</h2>${createPage()}</div><footer>${footer}</footer></article>`, 'split');
 }
 
@@ -222,7 +229,7 @@ const placeFields = () => pair(
 function moveView(): string {
   return heading('fromFile', '') + panel(`<div class="scroller"><p>${t('moveHint')}</p>
     <div class="mt">${fileField('archive', 'file', { label: 'moveFile' })}</div>${placeFields()}<div class="mt">${note('moveNote')}</div></div>
-    <footer>${btn('home', 'cancel')}${primary('startMove', 'startMove', 'download')}</footer>`, 'work');
+    <footer>${group(btn('home', 'cancel') + primary('startMove', 'startMove', 'download'))}</footer>`, 'work');
 }
 
 function createPage(): string {
@@ -284,8 +291,8 @@ function diagnose(error: string): { code: string; text: string; raw: string } {
 
 function problem(error: string): string {
   const { code, text, raw } = diagnose(error);
-  const message = raw && `<p>${t('lastMessage')}</p><code>${esc(raw)}</code>`;
-  return `<div class="problem"><div class="line"><p>${esc(text)}</p>${small('copyError', 'copyError', 'copy')}</div>${message}
+  const message = raw && `<div><p>${t('lastMessage')}</p><code>${esc(raw)}</code></div>`;
+  return `<div class="problem bad"><div class="line"><p class="note">${icon('warn')}<span>${esc(text)}</span></p>${small('copyError', 'copyError', 'copy')}</div>${message}
     ${code === 'changed' ? '' : `<p>${t('kept')}</p>`}</div>`;
 }
 
@@ -309,8 +316,8 @@ function headline(active: Job): string {
   const { state } = active;
   const symbol = state === 'done' ? 'circle' : state === 'failed' ? 'warn' : 'package';
   const notes = [...active.skipped.map(step => `skip_${step}`), ...new Set(active.warnings.map(w => `warn_${w}`))];
-  const items = notes.map(key => `<p>${esc(name(key))}</p>${REPAIRS[key] ? `<code>${esc(REPAIRS[key])}</code>` : ''}`).join('');
-  const warnings = items && `<div class="problem"><p>${t('warningTitle')}</p>${items}</div>`;
+  const items = notes.map(key => `<div><p>${esc(name(key))}</p>${REPAIRS[key] ? command(REPAIRS[key]) : ''}</div>`).join('');
+  const warnings = items && `<div class="problem warn">${note('warningTitle', 'warn')}${items}</div>`;
   const detail = state === 'failed' ? problem(active.error ?? '') : state === 'done' ? `<p>${esc(t('ready', { name: active.name }))}</p>${warnings}`
     : downloaded === null ? '' : `<p id="downloaded">${downloadSize()}</p>`;
   const bar = state === 'done' ? '' : `<progress max="${active.steps.length}" value="${progressValue(active)}" aria-label="${stepCount(active)}"></progress>`;
@@ -318,7 +325,7 @@ function headline(active: Job): string {
     <p id="elapsed">${elapsed(active)}</p>${bar}${detail}`;
 }
 
-function jobActions(active: Job): string {
+function jobButtons(active: Job): string {
   if (active.state === 'working') return btn('askStop', 'stopInstall', { icon: 'close' });
   if (active.state === 'failed') {
     const { code } = diagnose(active.error ?? '');
@@ -330,6 +337,8 @@ function jobActions(active: Job): string {
   return btn('leave', 'toHome', { icon: 'home' }) + (active.warnings.length || active.skipped.length ? btn('showLog', 'showLog', { icon: 'log' }) : '')
     + primary('terminal', 'terminal', 'terminal');
 }
+
+const jobActions = (active: Job) => group(jobButtons(active));
 
 function level(line: string): [string, string] {
   if (/^[\d:]+ +(✗|ERROR|E:)/.test(line)) return ['error', line];
@@ -375,9 +384,9 @@ function track() {
 }
 
 const envHeading = (key: Key) => heading(key, context(current));
-const starting = (key: Key) => envHeading(key) + waiting(t('starting', { name: current }));
+const starting = (key: Key) => envHeading(key) + waiting(t('starting', { name: current }), openedAt);
 const secondary = (key: Key, body: string, foot = '') =>
-  envHeading(key) + panel(`<div class="scroller">${body}</div>${foot ? `<footer>${foot}</footer>` : ''}`, 'work');
+  envHeading(key) + panel(`<div class="scroller">${body}</div>${foot ? `<footer>${group(foot)}</footer>` : ''}`, 'work');
 
 function detailsView(): string {
   if (!status) return starting('details');
@@ -406,20 +415,19 @@ function updateView(): string {
   const changed = update.steps.length ? update.steps.map(name) : [t('noChanges')];
   return secondary('update', `<p class="jump"><span>${known ? esc(update.current) : t('unknown')}</span>${icon('right')}<b>${esc(update.latest)}</b></p>
     <h2 class="mt">${t('changesTo')}</h2><ul class="chips">${changed.map(text => `<li>${esc(text)}</li>`).join('')}</ul>
-    <div class="mt">${field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' })}</div>`, primary('startUpdate', 'startUpdate', 'update'));
+    <div class="mt">${field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' })}</div>`, btn('home', 'cancel') + primary('startUpdate', 'startUpdate', 'update'));
 }
 
 const sparseOff = () => `wsl --terminate ${current}; wsl --manage ${current} --set-sparse false`;
 
 function compactView(): string {
-  if (compacting) return secondary('compact', `<div class="status working">${icon('compact')}${t(disk?.sparse ? 'trimming' : 'compacting')}</div>${warn('compactBusy')}`);
+  if (compacting) return secondary('compact', busy('compact', disk?.sparse ? 'trimming' : 'compacting', 'compactBusy', startedAt));
   if (!disk) return starting('compact');
   const free = Math.max(0, disk.size - disk.used);
   const part = disk.size ? Math.min(100, disk.used / disk.size * 100) : 100;
   const amount = (key: Key, bytes: number, cls = '') => `<p class="${cls}"><span>${t(key)}</span><b>${size(bytes)}</b></p>`;
   const sparse = `${note('trimNote')}<div class="warn mt">${note('sparseRisk', 'warn', { size: size(disk.size) })}
-    <p class="mt">${t('sparseSteps')}</p>
-    <div class="line command"><code>${esc(sparseOff())}</code>${small('copySparse', 'copy', 'copy')}</div></div>`;
+    <div class="steps"><p>${t('sparseSteps')}</p>${command(sparseOff())}</div></div>`;
   return secondary('compact', `<div class="meter" aria-hidden="true"><i style="width:${part.toFixed(1)}%"></i></div>
     <div class="legend">${amount('actual', disk.used, 'used')}${amount('reclaim', free, 'free')}${amount('virtual', disk.size)}</div>${disk.sparse ? sparse : warn('stopWarn')}`,
     btn('home', 'cancel') + primary('goCompact', disk.sparse ? 'goTrim' : 'goCompact', 'compact'));
@@ -457,7 +465,7 @@ const exportedSize = () => t('exportedSize', { size: size(exported) });
 
 function backupView(): string {
   if (exporting) {
-    return secondary('backup', `<div class="status working">${icon('package')}${t('exporting')}</div><p id="exported">${exportedSize()}</p>${warn('exportBusy')}`);
+    return secondary('backup', busy('package', 'exporting', 'exportBusy', startedAt, `<p id="exported">${exportedSize()}</p>`));
   }
   if (!status) return starting('backup');
   const finished = (key: Key, text: string, path: string, more = '') => envHeading('backup') + panel(`<div class="empty">${icon('circle')}<h2>${t(key)}</h2>
@@ -482,7 +490,7 @@ function backupView(): string {
     preview: btn('editFile', 'back', { icon: 'back' }) + (changes.new.length || changes.replace.length ? primary('restore', 'restore', 'backup') : ''),
   }[backupPage];
   return envHeading('backup') + panel(`${tabs}<div class="scroller" role="tabpanel">${body}</div>
-    <footer>${alert}<span role="alert" id="alert"></span>${buttons}</footer>`, 'work backup');
+    <footer>${alert}<span role="alert" id="alert"></span>${group(buttons)}</footer>`, 'work backup');
 }
 
 function settingsView(): string {
@@ -518,9 +526,11 @@ function markSettings() {
 
 function aboutText(): string {
   const release = newRelease();
-  const action = release ? btn(`openWeb:${release}`, 'openRelease', { icon: 'download' }) : btn('openWeb', 'openProject', { icon: 'open' });
-  return `<b>${t('about')}</b><div><span>outpost ${esc(about.version)}</span>${release ? `<small>${t('newApp', { v: release })}</small>` : ''}
-    ${about.web ? action : ''}</div>`;
+  const action = release ? button(`openWeb:${release}`, t('openRelease', { v: release }), { icon: 'download', cls: 'new' })
+    : btn('openWeb', 'openProject', { icon: 'open' });
+  // 版本寫在按鈕上；沒有網頁可以開啟時才用文字說明
+  const text = release && !about.web ? `<small>${t('newApp', { v: release })}</small>` : '';
+  return `<b>${t('about')}</b><div><span>outpost ${esc(about.version)}</span>${about.web ? action : text}</div>`;
 }
 
 const recordTitle = (entry: LogEntry) => t(`log${capital(entry.kind)}` as Key, { name: entry.name });
@@ -539,7 +549,7 @@ function logsView(): string {
     <article class="work"><div class="scroller logView"><div><h2 tabindex="-1">${esc(entry ? recordTitle(entry) : t('appLog'))}</h2>
       <p>${entry ? esc(recordNote(entry)) : ''}</p></div>
       <curio-terminal plain no-rerun>${inline(recordLines)}</curio-terminal>${note('logPrivacy')}</div>
-      <footer>${btn('openLogs', 'openFolder', { icon: 'folder' })}${primary('copyLog', 'copyLog', 'copy')}</footer></article>`, 'split logsPage');
+      <footer>${group(btn('openLogs', 'openFolder', { icon: 'folder' }) + primary('copyLog', 'copyLog', 'copy'))}</footer></article>`, 'split logsPage');
 }
 
 const views: Record<View, () => string> = {
@@ -555,6 +565,7 @@ function render(focus?: 'heading' | 'section') {
   main.innerHTML = drawn.html;
   restoreFields(main);
   markSettings();
+  tick();
   // 路徑常比欄位長，停留時顯示完整內容
   for (const element of $$('.file curio-field')) element.title = form[element.id] ?? '';
   if (view === 'progress') {
@@ -706,6 +717,7 @@ async function go(target: View, task?: Load) {
     missed = [];
     form = {};
     unread = task;
+    openedAt = Date.now();
   }
   view = target;
   render('heading');
@@ -924,6 +936,7 @@ function invalidate() {
   if (view !== 'create' || reached <= at) return;
   reached = at;
   for (const target of PAGES.slice(at + 1)) $(`[data-action="page:${target}"]`)?.toggleAttribute('disabled', true);
+  $<HTMLElement>('#order')!.hidden = false;
 }
 
 /** 檢查新環境的名稱與安裝位置 */
@@ -964,7 +977,7 @@ function showPage(target: Page) {
   refresh('section');
 }
 
-const actions: Record<string, (id: string, extra: string) => void | Promise<void>> = {
+const actions: Record<string, (id: string, extra: string, trigger?: CurioElement) => void | Promise<void>> = {
   home: () => (locked ? say(t('waitForResult')) : home()),
   leave: async () => void (await abandon()),
   env: id => {
@@ -1124,11 +1137,16 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     disk = null;
     void go('compact', load(() => api.disk(current), next => (disk = next)));
   },
-  copySparse: async () => {
-    await navigator.clipboard.writeText(sparseOff()).then(() => say(t('commandCopied')), () => say(t('commandCopyFailed')));
+  copyCommand: async (_id, _extra, trigger) => {
+    if (!trigger) return;
+    const copied = await navigator.clipboard.writeText(trigger.previousElementSibling!.textContent!).then(() => true, () => false);
+    const text = t(copied ? 'commandCopied' : 'commandCopyFailed');
+    mark(trigger, text, copied ? 'circle' : 'warn');
+    say(text);
   },
   goCompact: async () => {
     compacting = true;
+    startedAt = Date.now();
     render('heading');
     let result = () => {};
     try {
@@ -1180,6 +1198,7 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     if (form.confirmName !== env.name) return void reject('confirmName', 'badConfirm', { name: env.name });
     closeDialog();
     deleting = env.name;
+    startedAt = Date.now();
     render('heading');
     let left: string | null = null;
     try {
@@ -1274,6 +1293,7 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     const path = form.whole!.trim();
     const { guid } = environment()!;
     exporting = true;
+    startedAt = Date.now();
     exported = 0;
     render('heading');
     let taken: Key | null = null;
@@ -1347,7 +1367,7 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
 function explainReadonly() {
   dialog({
     title: t('readonlyTitle'),
-    body: `<p>${t('readonlyHint')}</p><p><code>wsl --shutdown</code></p>`,
+    body: `<p>${t('readonlyHint')}</p>${command('wsl --shutdown')}`,
     actions: primary('dismiss', 'understood'),
     focus: '[data-action=dismiss]',
   });
@@ -1394,7 +1414,7 @@ async function act(action: string, trigger?: CurioElement) {
   const [key = '', id = '', extra = ''] = action.split(':');
   const from = view;
   try {
-    await actions[key]?.(id, extra);
+    await actions[key]?.(id, extra, trigger);
   } catch (error) {
     const show = () => say(explain(error));
     if (isAside(from)) show();
@@ -1521,6 +1541,7 @@ window.addEventListener('focus', () => void revisit());
 setInterval(() => data.environments.some(env => env.importing) && void revisit(), 5000);
 setInterval(() => {
   if (view === 'progress' && job?.state === 'working') $('#elapsed')!.textContent = elapsed(job);
+  tick();
 }, 1000);
 
 frame();

@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Desktop app
+- Buttons in the same group have the same width when there is room. Less common actions are on the left
+- Compacting, exporting, deleting, cleaning up Docker and reading an environment show how long they have taken
+- The commands to install, update or repair WSL, to copy SSH keys and to restore folder links have a copy button
+- The update page has a cancel button
+- The download button in the settings shows the new version and the red dot, instead of a separate text
+- An environment that is not ready no longer has the green dot of a running one
+- More consistent spacing and alignment, and titles stay in place when you switch tabs or steps
+- The dot for a new version and the check boxes are visible in the high contrast mode of Windows
+
 ## [1.3.0] - 2027-01-01
 
 ### Desktop app

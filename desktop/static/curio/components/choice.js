@@ -16,14 +16,16 @@ Curio.ui('choice', {
 fieldset.k{margin:0;padding:0;border:0;min-width:0;width:100%}
 .hd{padding:0;margin:0 0 8px;font-size:14px;font-weight:650;color:var(--mu)}
 .list{display:grid;gap:8px}
-.it{position:relative;display:flex;align-items:center;gap:12px;min-height:44px;padding:8px 12px;border-radius:12px;cursor:pointer;user-select:none;-webkit-user-select:none;transition:background-color .16s var(--ez)}
+.it{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;align-content:center;gap:12px;min-height:44px;padding:8px 12px;border-radius:12px;cursor:pointer;user-select:none;-webkit-user-select:none;transition:background-color .16s var(--ez)}
 .it.all{border-bottom:1px solid var(--ln);border-radius:12px 12px 0 0;padding-bottom:12px;margin-bottom:4px}
 .it[data-off=true]{cursor:not-allowed}
 .it[data-busy=true]{cursor:progress}
 .in{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
 .bx{position:relative;flex:none;width:22px;height:22px;display:grid;place-items:center;transition:border-color .16s var(--ez),background-color .16s var(--ez),box-shadow .16s var(--ez),transform .12s var(--ez)}
 .mk{position:relative;display:block;width:100%;height:100%}
-.tx{display:grid;gap:4px;min-width:0;flex:1;line-height:1.35}
+/* 高度等於標題的一行，不管方框多大，都對齊標題第一行 */
+.ax{display:grid;grid-template-rows:20px;place-items:center}
+.tx{display:grid;gap:4px;min-width:0;line-height:1.35}
 .n{font-size:15px;font-weight:550;overflow-wrap:anywhere}
 .d{font-size:13px;overflow-wrap:anywhere}
 .d[hidden]{display:none}
@@ -90,7 +92,7 @@ fieldset.k{margin:0;padding:0;border:0;min-width:0;width:100%}
     const parseValues = () => JSON.parse(this.p('value') || '[]');
     const radioName = `ch-${Math.random().toString(36).slice(2, 9)}`;
 
-    const rowHtml = (name, desc, cls = '') => `<label class="it${cls ? ' ' + cls : ''}" data-v="${esc(name)}" data-on="false" data-mix="false" data-off="false" data-busy="false"><input class="in" type="${inputType()}"${getType() === 'radio' && !cls ? ` name="${radioName}"` : ''}><span class="bx" aria-hidden="true"><span class="mk"></span></span><span class="tx"><span class="n">${esc(name)}</span><span class="d"${desc ? '' : ' hidden'}>${esc(desc)}</span></span></label>`;
+    const rowHtml = (name, desc, cls = '') => `<label class="it${cls ? ' ' + cls : ''}" data-v="${esc(name)}" data-on="false" data-mix="false" data-off="false" data-busy="false"><span class="ax"><input class="in" type="${inputType()}"${getType() === 'radio' && !cls ? ` name="${radioName}"` : ''}><span class="bx" aria-hidden="true"><span class="mk"></span></span></span><span class="tx"><span class="n">${esc(name)}</span><span class="d"${desc ? '' : ' hidden'}>${esc(desc)}</span></span></label>`;
 
     const rebuild = (type, showAll, allLabel) => {
       if (!items.length) {

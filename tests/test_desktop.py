@@ -355,7 +355,7 @@ class DesktopTest(unittest.TestCase):
         self.send(page, index=8, state="failed", error="incomplete:java, docker", finished=5000)
         expect(page.locator("#headline")).to_contain_text("Java, Docker")
         self.send(page, index=15, state="done", warnings=["ssh"], finished=5000)
-        expect(page.locator("#headline")).to_contain_text("import-ssh")
+        expect(page.locator("#headline code")).to_have_text("outpost import-ssh")
         expect(page.get_by_role("progressbar")).to_have_count(0)
         self.click(page, "leave")
         expect(page.locator("h1")).to_have_text("開發環境")
@@ -614,8 +614,9 @@ class DesktopTest(unittest.TestCase):
                 expect(page.locator('[data-action="update"]')).to_have_count(int(offered))
                 expect(page.locator(".facts .ok")).to_have_text([] if offered else ["已是最新版本" if remote else ""])
                 self.click(page, "settings")
-                expect(page.locator(".about small")).to_have_text([f"有新版 {remote}"] if offered else [])
-                expect(page.locator(".about curio-button")).to_have_attribute("label", "下載新版" if offered else "開啟專案網頁")
+                expect(page.locator(".about small")).to_have_count(0)
+                expect(page.locator(".about .new")).to_have_count(int(offered))
+                expect(page.locator(".about curio-button")).to_have_attribute("label", f"下載 {remote}" if offered else "開啟專案網頁")
                 page.locator(".about curio-button button").click()
                 self.assertEqual(self.calls(page, "open_web"), [{"version": remote if offered else None}])
 
@@ -741,7 +742,7 @@ class DesktopTest(unittest.TestCase):
         page.wait_for_function("!!window.answer")
         button.locator("button").focus()
         page.evaluate("window.answer('v1.1.0')")
-        expect(button).to_have_attribute("label", "下載新版")
+        expect(button).to_have_attribute("label", "下載 v1.1.0")
         expect(button.locator("button")).to_be_focused()
         button.locator("button").click()
         self.assertEqual(self.calls(page, "open_web"), [{"version": None}, {"version": "v1.1.0"}])
@@ -760,7 +761,159 @@ class DesktopTest(unittest.TestCase):
         page.evaluate("window.answers[0](null)")
         expect(button).to_have_attribute("label", "開啟專案網頁")
         page.evaluate("window.answers[1]('v1.1.0')")
-        expect(button).to_have_attribute("label", "下載新版")
+        expect(button).to_have_attribute("label", "下載 v1.1.0")
+
+    def test_buttons_in_a_group_have_the_same_width(self):
+        sizes = """() => [...document.querySelectorAll('.buttons')].filter(e => e.checkVisibility()).map(e => [...e.children].map(b => {
+            const r = b.$('button').getBoundingClientRect(); return [b.dataset.action.split(':')[0], Math.round(r.width), Math.round(r.top), r.height] }))"""
+        partial = {"kind": "create", "step": "node", "log": "1-create-dev.log", "plan": {"account": "dev", "archive": ""}, "restored": False}
+        empty = {"wsl": "ok", "names": [], "environments": []}
+        unfinished = {"wsl": "ok", "names": ["dev"], "environments": [environment("dev", partial=partial)]}
+        failed = job(index=8, state="failed", error="E: Unable to fetch", finished=9000)
+        changed = job(kind="update", index=0, state="failed", error="changed:", finished=9000)
+        done = job(index=3, state="done", finished=9000, warnings=["ssh"])
+        # 每一項是回應、依序按下的按鈕，以及最後一組應有的按鈕
+        cases = (({"overview": empty}, (), ["create", "move"]), ({"overview": unfinished}, (), ["showLog", "resume"]), ({}, (), ["terminal", "askDelete"]),
+                 ({"job": failed}, (), ["leave", "showLog", "retry"]), ({"job": changed}, (), ["leave", "showLog", "reconfirm"]), ({"job": done}, (), ["leave", "showLog", "terminal"]),
+                 ({}, ("create",), ["home", "next"]), ({}, ("compact",), ["home", "goCompact"]), ({}, ("update",), ["home", "startUpdate"]),
+                 ({}, ("docker", "askClean"), ["dismiss", "goClean"]), ({}, ("askDelete",), ["dismiss", "goDelete"]), ({}, ("logs",), ["openLogs", "copyLog"]))
+        for locale, size in (("zh-TW", (1040, 720)), ("en-US", (1040, 720)), ("en-US", (800, 600)), ("en-US", (800, 720))):
+            for replies, actions, expected in cases:
+                with self.subTest(locale=locale, size=size, expected=expected):
+                    page = self.open(locale, size, **replies)
+                    for action in actions:
+                        self.click(page, action)
+                    page.wait_for_function("name => document.querySelector(`.buttons [data-action^=${name}]`)", arg=expected[-1])
+                    found = page.evaluate(sizes)[-1]
+                    self.assertEqual([name for name, *_ in found], expected)
+                    if expected != ["create", "move"]:
+                        self.assertEqual(len({top for _, _, top, _ in found}), 1, found)
+                    # 放不下時可以不等寬，但字不能折成兩行
+                    self.assertEqual({height for *_, height in found}, {44}, found)
+                    outside = page.evaluate("""() => [...document.querySelectorAll('.buttons')].filter(e => e.checkVisibility()).flatMap(e =>
+                        [...e.children].map(b => b.$('button').getBoundingClientRect().right - e.getBoundingClientRect().right))""")
+                    self.assertLess(max(outside), 1)
+                    if size == (1040, 720) and (locale, expected[-1]) != ("en-US", "reconfirm"):
+                        self.assertEqual(len({width for _, width, _, _ in found}), 1, found)
+                        self.assertGreaterEqual(found[0][1], 128)
+        # 刪除 volume 的按鈕寫出數量，是字最多的確認框
+        page = self.open("en-US")
+        self.click(page, "docker")
+        self.click(page, "dockerKind:volume")
+        page.locator("#pickAll").click()
+        self.click(page, "askClean")
+        self.assertEqual({height for *_, height in page.evaluate(sizes)[-1]}, {44})
+        for locale in ("zh-TW", "en-US"):
+            page = self.open(locale)
+            self.click(page, "settings")
+            buttons = page.locator(".pref curio-button").evaluate_all("all => all.map(e => Math.round(e.$('button').getBoundingClientRect().width))")
+            self.assertEqual((len(buttons), len(set(buttons))), (3, 1), buttons)
+
+    def test_dot_is_visible_in_high_contrast(self):
+        page = self.open()
+        self.click(page, "settings")
+        page.emulate_media(forced_colors="active")
+        # 強制高對比會拿掉底色，只留下邊框
+        width, color, canvas = page.locator(".about .new").evaluate(
+            "e => { const s = getComputedStyle(e, '::after'); return [s.borderTopWidth, s.borderTopColor, getComputedStyle(document.body).backgroundColor] }")
+        self.assertEqual(width, "5px")
+        self.assertNotEqual(color, canvas)
+
+    def test_switching_pages_keeps_the_title_in_place(self):
+        top = lambda page: page.locator(".scroller h2").first.evaluate("e => { const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return (b.top + b.bottom) / 2 }")
+        for size in ((1040, 720), (800, 600)):
+            with self.subTest(size):
+                page = self.open(size=size)
+                self.click(page, "backup")
+                tops = []
+                for tab in ("備份", "還原", "搬移"):
+                    page.get_by_role("tab", name=tab).click()
+                    tops.append(top(page))
+                self.assertLess(max(tops) - min(tops), 1, tops)
+                page = self.open(size=size)
+                self.create(page)
+                tops = [top(page)]
+                for title in ("選擇開發工具", "移轉資料與個人設定", "確認安裝"):
+                    self.click(page, "next")
+                    expect(page.locator(".scroller h2").first).to_have_text(title)
+                    tops.append(top(page))
+                self.assertLess(max(tops) - min(tops), 1, tops)
+
+    def test_labels_are_closer_to_their_own_field(self):
+        page = self.open()
+        self.click(page, "create")
+        box = lambda selector: page.locator(selector).bounding_box()
+        hint, label = box("#account .msg"), box("#password label")
+        self.assertGreaterEqual(label["y"] - hint["y"] - hint["height"], 2 * (box("#password .box")["y"] - label["y"] - label["height"]))
+        self.assertEqual(box("#password label")["y"], box("#repeat label")["y"])
+
+    def test_controls_line_up_with_the_first_line(self):
+        page = self.open()
+        self.create(page)
+        self.click(page, "next")
+        middle = "e => { const b = e.getBoundingClientRect(); return b.top + b.height / 2 }"
+        row = page.locator("#tools label").first
+        self.assertAlmostEqual(row.locator(".bx").evaluate(middle), row.locator(".n").evaluate(middle), delta=3)
+        # 同一排的說明有一行也有兩行
+        page = self.open("en-US", (800, 600))
+        self.create(page)
+        self.click(page, "next")
+        names = page.locator("#tools .n")
+        self.assertEqual(names.nth(0).evaluate(middle), names.nth(1).evaluate(middle))
+        page = self.open()
+        self.click(page, "settings")
+        self.click(page, "wslconfig")
+        row = page.locator(".option label").nth(1)
+        self.assertAlmostEqual(row.locator("input").evaluate(middle), row.locator("b").evaluate(middle), delta=3)
+
+    def test_long_waits_show_the_elapsed_time(self):
+        for replies, actions, text in (({"compact": {"wait": True}}, ("compact", "goCompact"), "正在壓縮虛擬硬碟"), ({"docker_clean": {"wait": True}}, ("docker", "askClean", "goClean"), "正在"),
+                                       ({"disk": {"wait": True}}, ("compact",), "outpost")):
+            with self.subTest(actions):
+                page = self.open(**replies)
+                for action in actions:
+                    self.click(page, action)
+                expect(page.locator("main")).to_contain_text(text)
+                clock = page.locator(".clock")
+                expect(clock).to_have_text("")
+                page.evaluate("() => { const now = Date.now; Date.now = () => now() + 65000 }")
+                expect(clock).to_have_text(re.compile(r"^已用時 01:0\d$"))
+                # 看過日誌再回來，時間不會重算
+                self.click(page, "logs")
+                self.click(page, "return")
+                expect(clock).to_have_text(re.compile(r"^已用時 01:"))
+
+    def test_later_steps_say_why_they_are_disabled(self):
+        page = self.open()
+        self.create(page)
+        order = page.locator("#order")
+        later = page.locator('.createNav [data-action="page:tools"] button, .createNav [data-action="page:extras"] button, .createNav [data-action="page:review"] button')
+        disabled = lambda: later.evaluate_all("all => all.map(e => e.disabled)")
+        expect(order).to_be_visible()
+        expect(order).to_contain_text("下一步")
+        self.assertEqual(disabled(), [True] * 3)
+        for _ in range(3):
+            self.click(page, "next")
+        expect(order).to_be_hidden()
+        self.assertEqual(disabled(), [False] * 3)
+        self.click(page, "page:basic")
+        self.fill(page, account="other")
+        expect(order).to_be_visible()
+        self.assertEqual(disabled(), [True] * 3)
+
+    def test_unfinished_environment_does_not_look_healthy(self):
+        partial = {"kind": "create", "step": "node", "log": "1-create-dev.log", "plan": {"account": "dev", "archive": ""}, "restored": False}
+        page = self.open(overview={"wsl": "ok", "names": ["dev", "ok"], "environments": [environment("dev", partial=partial), environment("ok")]})
+        dots = page.locator(".rail .dot").evaluate_all("all => all.map(e => e.className)")
+        self.assertEqual(dots, ["dot wait", "dot run"])
+
+    def test_command_to_install_wsl_can_be_copied(self):
+        for state, command in (("missing", "wsl --install --no-distribution"), ("old", "wsl --update")):
+            with self.subTest(state):
+                page = self.open(overview={"wsl": state, "names": [], "environments": []})
+                self.click(page, "copyCommand")
+                expect(page.locator("#message")).to_have_text("已複製指令。")
+                self.assertEqual(page.evaluate("navigator.clipboard.readText()"), command)
 
     def test_settings_without_web_page(self):
         page = self.open(about={"version": "v1.0.0", "web": False})
@@ -1192,8 +1345,8 @@ class DesktopTest(unittest.TestCase):
         self.click(page, "compact")
         expect(page.locator("main")).to_contain_text("執行中的程式不受影響")
         expect(page.locator('[data-action="goCompact"]')).to_have_attribute("label", "釋放空間")
-        self.click(page, "copySparse")
         command = "wsl --terminate outpost; wsl --manage outpost --set-sparse false"
+        self.click(page, "copyCommand")
         expect(page.locator(".warn code")).to_have_text(command)
         # 關閉時已釋放的空間會重新占用
         expect(page.locator("main .warn")).to_contain_text(re.compile(r"占滿 12\sGB，請確認磁碟空間足夠"))
@@ -1209,6 +1362,22 @@ class DesktopTest(unittest.TestCase):
         self.click(page, "compact")
         self.click(page, "goCompact")
         expect(page.locator("#dialog")).to_contain_text("wsl --shutdown")
+        # 下方的訊息在對話框後面，所以結果也顯示在按鈕上；指令裡的冒號也要完整
+        page.locator("#dialog code").evaluate("e => { e.textContent = 'wsl --shutdown: a:b' }")
+        button = page.locator('#dialog [data-action="copyCommand"]')
+        page.clock.install()
+        self.click(page, "copyCommand")
+        expect(button).to_have_attribute("label", "已複製指令。")
+        self.assertEqual(page.evaluate("navigator.clipboard.readText()"), "wsl --shutdown: a:b")
+        # 再按一次時重新計時
+        page.clock.run_for(4000)
+        button.evaluate("e => { e.title = '' }")
+        self.click(page, "copyCommand")
+        expect(button).to_have_attribute("title", "已複製指令。")
+        page.clock.run_for(2000)
+        expect(button).to_have_attribute("label", "已複製指令。")
+        page.clock.run_for(4000)
+        expect(button).to_have_attribute("label", "複製")
         self.click(page, "dismiss")
         expect(page.locator("h1")).to_have_text("開發環境")
 
