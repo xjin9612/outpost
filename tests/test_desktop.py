@@ -2075,47 +2075,60 @@ ignoredPorts=3000,3001
                 else:
                     expect(page.locator("#location")).to_have_attribute("error", re.compile("."))
 
-    def test_every_view_fits_and_is_translated(self):
+    def check_views(self, locale, size, scheme):
         chinese = """() => { const found = []; const walk = n => { if (n.nodeType === 3) { if (/[\\u4e00-\\u9fff]/.test(n.data) &&
           n.parentElement?.getClientRects().length) found.push(n.data.trim()) } else if (!/^(STYLE|SCRIPT)$/.test(n.nodeName)) {
           if (n.shadowRoot) walk(n.shadowRoot); n.childNodes.forEach(walk) } }; walk(document.body); return found }"""
         overflow = """() => [document.documentElement, ...document.querySelectorAll('.panel, .work, .rail, .scroller, .heading, .editor, footer, .facts > div, .toolRow, .picks li')]
           .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className || e.tagName)"""
         shots = os.environ.get("SHOTS")
-        for locale, size, scheme in (("zh-TW", (1040, 720), "light"), ("en-US", (1040, 720), "dark"), ("en-US", (800, 600), "light"), ("zh-TW", (800, 600), "dark"),
-                                     ("zh-TW", (1920, 1080), "light")):
-            for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "whole", "move", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
-                with self.subTest(locale=locale, size=size, view=view):
-                    page = self.open(locale, size, scheme, job=job(index=8, state="failed", error="E: Unable to fetch", finished=9000) if view == "failed" else None)
-                    if view in ("create", "tools", "extras"):
-                        self.create(page)
-                        for _ in range(("create", "tools", "extras").index(view)):
-                            self.click(page, "next")
-                    elif view == "restore":
-                        self.click(page, "backup")
-                        page.locator("curio-tabs [role=tab]").nth(1).click()
-                    elif view == "whole":
-                        self.click(page, "backup")
-                        page.locator("curio-tabs [role=tab]").nth(2).click()
-                    elif view == "move":
-                        self.click(page, "create")
-                        self.click(page, "move")
-                    elif view == "volumes":
-                        self.click(page, "docker")
-                        self.click(page, "dockerKind:volume")
-                    elif view == "wslconfig":
-                        self.click(page, "settings")
-                        self.click(page, view)
-                        page.wait_for_selector(".asks")
-                    elif view not in ("home", "failed"):
-                        self.click(page, view)
-                    page.wait_for_selector("[aria-busy=true].empty", state="detached")
-                    page.wait_for_timeout(250 if shots else 60)
-                    if shots:
-                        page.screenshot(path=f"{shots}/{view}-{locale}-{size[0]}.png")
-                    self.assertEqual(page.evaluate(overflow), [])
-                    if locale == "en-US":
-                        self.assertEqual([x for x in page.evaluate(chinese) if x not in ("繁體中文",)], [])
+        for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "whole", "move", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
+            with self.subTest(locale=locale, size=size, view=view):
+                page = self.open(locale, size, scheme, job=job(index=8, state="failed", error="E: Unable to fetch", finished=9000) if view == "failed" else None)
+                if view in ("create", "tools", "extras"):
+                    self.create(page)
+                    for _ in range(("create", "tools", "extras").index(view)):
+                        self.click(page, "next")
+                elif view == "restore":
+                    self.click(page, "backup")
+                    page.locator("curio-tabs [role=tab]").nth(1).click()
+                elif view == "whole":
+                    self.click(page, "backup")
+                    page.locator("curio-tabs [role=tab]").nth(2).click()
+                elif view == "move":
+                    self.click(page, "create")
+                    self.click(page, "move")
+                elif view == "volumes":
+                    self.click(page, "docker")
+                    self.click(page, "dockerKind:volume")
+                elif view == "wslconfig":
+                    self.click(page, "settings")
+                    self.click(page, view)
+                    page.wait_for_selector(".asks")
+                elif view not in ("home", "failed"):
+                    self.click(page, view)
+                page.wait_for_selector("[aria-busy=true].empty", state="detached")
+                page.wait_for_timeout(250 if shots else 60)
+                if shots:
+                    page.screenshot(path=f"{shots}/{view}-{locale}-{size[0]}.png")
+                self.assertEqual(page.evaluate(overflow), [])
+                if locale == "en-US":
+                    self.assertEqual([x for x in page.evaluate(chinese) if x not in ("繁體中文",)], [])
+
+    def test_every_view_fits_default_size(self):
+        self.check_views("zh-TW", (1040, 720), "light")
+
+    def test_every_view_fits_default_size_in_english(self):
+        self.check_views("en-US", (1040, 720), "dark")
+
+    def test_every_view_fits_smallest_size(self):
+        self.check_views("zh-TW", (800, 600), "dark")
+
+    def test_every_view_fits_smallest_size_in_english(self):
+        self.check_views("en-US", (800, 600), "light")
+
+    def test_every_view_fits_large_size(self):
+        self.check_views("zh-TW", (1920, 1080), "light")
 
 
 if __name__ == "__main__":
