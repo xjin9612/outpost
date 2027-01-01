@@ -10,7 +10,7 @@
 | 桌面版測試 | 介面與 Rust，見 [12-desktop.md](12-desktop.md#開發) | `tests/test_desktop.py`、`cargo test` |
 | 靜態檢查 | shell 腳本沒有警告 | `shellcheck` |
 
-[CI](../../.github/workflows/ci.yml) 在 `main` 更新時與每個 PR 執行以上測試，冒煙測試包含在安裝測試裡。
+[CI](../../.github/workflows/ci.yml) 在 `main` 更新時與每個 PR 執行安裝程式測試以外的測試，[monthly.yml](../../.github/workflows/monthly.yml) 每月再執行一次，及早發現上游的變動；冒煙測試包含在安裝測試裡。
 
 安裝測試依序確認：
 
