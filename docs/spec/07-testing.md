@@ -37,4 +37,5 @@
 - `~/win`、`~/Downloads`、`~/Screenshots` 連到正確位置。
 - 截圖後執行 `shot`，印出的路徑可以開啟；`wcopy` 與 `wpaste` 來回的中文與換行不變。
 - `windows/compact.cmd` 分別對一般與稀疏的虛擬硬碟執行，資料沒有遺失。
+- 匯出整個環境，再從搬移檔建立：帳號、專案與 Docker 資料相同，原本的環境可以再啟動。
 - Docker 服務可以執行容器，Windows 能連到容器的連接埠。

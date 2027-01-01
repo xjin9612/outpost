@@ -12,6 +12,8 @@ const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
 const MINIMUM: [u32; 3] = [2, 4, 4];
 /// Flags 的這個位元表示 WSL 2
 const FLAG_WSL2: u32 = 8;
+/// State 的這個值表示正在匯入（https://github.com/microsoft/WSL/blob/master/src/windows/service/inc/wslservice.idl）
+const STATE_INSTALLING: u32 = 3;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Distro {
@@ -19,6 +21,8 @@ pub struct Distro {
     pub name: String,
     pub disk: PathBuf,
     pub wsl2: bool,
+    /// 正在匯入，這時不能移除或啟動。匯入途中重新開機時，會一直留在這個狀態，但可以移除
+    pub installing: bool,
 }
 
 pub fn hidden(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -113,6 +117,7 @@ pub fn distros() -> Vec<Distro> {
                 name: key.get_value("DistributionName").ok()?,
                 disk: PathBuf::from(base.strip_prefix(r"\\?\").unwrap_or(&base)).join(file),
                 wsl2: key.get_value("Flags").unwrap_or(FLAG_WSL2) & FLAG_WSL2 != 0,
+                installing: key.get_value::<u32, _>("State").is_ok_and(|state| state == STATE_INSTALLING),
                 guid,
             })
         })

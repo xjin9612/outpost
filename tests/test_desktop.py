@@ -39,7 +39,7 @@ window.send = (event, payload) => window.handlers[event]({ payload });
 
 
 def environment(name="outpost", **values):
-    return {"name": name, "guid": f"{{{name}}}", "folder": f"D:\\WSL\\{name}", "running": True, "size": 12 * GB, "version": "v1.0.0", "lastBackup": None, "partial": None, **values}
+    return {"name": name, "guid": f"{{{name}}}", "folder": f"D:\\WSL\\{name}", "running": True, "size": 12 * GB, "version": "v1.0.0", "lastBackup": None, "partial": None, "importing": False, **values}
 
 
 def job(**values):
@@ -287,6 +287,25 @@ class DesktopTest(unittest.TestCase):
                 self.click(page, "stopNow")
                 expect(page.locator("h1")).to_have_text("開發環境")
                 expect(page.locator("#message")).to_have_text(re.compile(after) if after else "")
+
+    def test_stopping_leaves_a_wsl_it_cannot_recognize(self):
+        page = self.start(stop={"wait": True})
+        self.click(page, "askStop")
+        self.click(page, "stopNow")
+        page.wait_for_function("window.waiting?.length")
+        self.send(page, state="stopped", warnings=["left"], finished=1)
+        self.answer(page, 0, None)
+        expect(page.locator("#message")).to_contain_text("wsl --unregister dev")
+
+    def test_environment_still_importing_cannot_continue_yet(self):
+        partial = {"kind": "move", "step": "setup", "log": "1-move-dev.log", "plan": {"account": "", "archive": "E:\\move.tar.gz"}, "restored": False}
+        listed = lambda importing: {"wsl": "ok", "names": ["dev"], "environments": [environment("dev", partial=partial, importing=importing)]}
+        page = self.open(overview=listed(True))
+        expect(page.locator(".home")).to_contain_text("無法中途取消")
+        expect(page.locator('[data-action="resume"]')).to_have_count(0)
+        # 完成後自動更新
+        page.evaluate("overview => { window.replies.overview = overview }", listed(False))
+        expect(page.locator('[data-action="resume"]')).to_be_visible(timeout=8000)
 
     def test_environment_created_while_stopping_is_not_reported_as_lost(self):
         page = self.start(stop={"wait": True})
@@ -987,6 +1006,84 @@ class DesktopTest(unittest.TestCase):
         self.fill(page, encrypt="a", again="a")
         self.click(page, "startBackup")
         expect(page.locator("#destination")).to_have_attribute("error", re.compile("."))
+
+    def open_whole(self, **replies):
+        page = self.open(export_all={"wait": True}, **replies)
+        self.click(page, "backup")
+        page.get_by_role("tab", name="搬移").click()
+        return page
+
+    def test_whole_environment_is_exported(self):
+        page = self.open_whole()
+        expect(page.locator(".scroller")).to_contain_text("沒有加密")
+        expect(page.locator("footer")).to_contain_text("會停止這個環境")
+        expect(page.locator("#whole input")).to_have_value(re.compile(r"outpost-.*-whole\.tar\.gz$"))
+        self.fill(page, whole="E:\\move.tar.gz")
+        self.click(page, "exportAll")
+        page.wait_for_function("window.waiting?.length")
+        page.evaluate("size => window.send('exported', { bytes: size, total: null })", 3 * GB)
+        expect(page.locator("#exported")).to_contain_text("3 GB")
+        # 等待時可以看日誌，但不能回首頁；返回後仍看得到結果
+        self.click(page, "home")
+        expect(page.locator("h1")).to_have_text("備份與還原")
+        self.click(page, "logs")
+        self.answer(page, 0, None)
+        self.click(page, "return")
+        expect(page.locator("main")).to_contain_text("E:\\move.tar.gz")
+        expect(page.locator("main")).to_contain_text("已匯出整個環境")
+        self.assertEqual(self.calls(page, "export_all"), [{"name": "outpost", "guid": "{outpost}", "target": "E:\\move.tar.gz"}])
+
+    def test_whole_environment_is_not_exported_over_a_file(self):
+        for aside in (False, True):
+            with self.subTest(aside=aside):
+                page = self.open_whole()
+                self.fill(page, whole="E:\\move.tar.gz")
+                self.click(page, "exportAll")
+                if aside:
+                    self.click(page, "logs")
+                self.answer(page, 0, {"code": "exists", "detail": ""}, "reject")
+                if aside:
+                    self.click(page, "return")
+                expect(page.locator("#whole")).to_have_attribute("error", re.compile("已經存在"))
+                expect(page.locator("#whole input")).to_have_value("E:\\move.tar.gz")
+
+    def test_environment_is_created_from_a_file(self):
+        page = self.open()
+        self.click(page, "create")
+        self.click(page, "move")
+        self.click(page, "startMove")
+        expect(page.locator("#archive")).to_have_attribute("error", re.compile("."))
+        self.fill(page, archive=" E:\\move.tar.gz ", name="Outpost")
+        self.click(page, "startMove")
+        expect(page.locator("#name")).to_have_attribute("error", re.compile("已有這個名稱"))
+        self.fill(page, name="dev", location="D:\\dev")
+        moving = job(kind="move", steps=["setup", "check"])
+        page.evaluate("job => { window.replies.job = job }", moving)
+        self.click(page, "startMove")
+        page.wait_for_selector(".timeline")
+        self.assertEqual(self.calls(page, "start"), [{"request": {
+            "kind": "move", "name": "dev", "plan": {"archive": "E:\\move.tar.gz", "location": "D:\\dev"}, "password": ""}}])
+        expect(page.locator("h1")).to_have_text("安裝進度")
+        expect(page.locator("#headline")).to_contain_text("正在從搬移檔建立環境")
+        self.click(page, "askStop")
+        expect(page.locator("#dialog")).to_contain_text("搬移檔會保留")
+        self.click(page, "dismiss")
+        page.evaluate("job => window.send('job', job)", {**moving, "index": 1, "state": "failed", "error": "foreign:", "finished": 1})
+        expect(page.locator("#headline")).to_contain_text("沒有 outpost")
+        expect(page.locator("#jobActions")).not_to_contain_text("重試")
+        page.evaluate("job => window.send('job', job)", {**moving, "index": 1, "state": "done", "warnings": ["moved", "links"], "finished": 1})
+        expect(page.locator("#headline")).to_contain_text("安裝完成")
+        expect(page.locator("#headline code")).to_contain_text("outpost update --only shell")
+        expect(page.locator("#headline")).to_contain_text("有工具沒有裝完整")
+
+    def test_unfinished_move_needs_no_password(self):
+        partial = {"kind": "move", "step": "setup", "log": "1-move-dev.log", "plan": {"account": "", "archive": "E:\\move.tar.gz"}, "restored": False}
+        page = self.open(overview={"wsl": "ok", "names": ["dev"], "environments": [environment("dev", partial=partial)]})
+        expect(page.locator('[data-action="resume"]')).to_be_visible()
+        expect(page.locator("main curio-field")).to_have_count(0)
+        self.click(page, "resume")
+        page.wait_for_function("window.calls.some(c => c[0] === 'resume')")
+        self.assertEqual(self.calls(page, "resume"), [{"name": "dev", "password": "", "archivePassword": "", "account": ""}])
 
     def test_restore_previews_before_writing(self):
         page = self.open()
@@ -1949,7 +2046,7 @@ ignoredPorts=3000,3001
         shots = os.environ.get("SHOTS")
         for locale, size, scheme in (("zh-TW", (1040, 720), "light"), ("en-US", (1040, 720), "dark"), ("en-US", (800, 600), "light"), ("zh-TW", (800, 600), "dark"),
                                      ("zh-TW", (1920, 1080), "light")):
-            for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
+            for view in ("home", "create", "tools", "extras", "details", "update", "compact", "backup", "restore", "whole", "move", "docker", "volumes", "logs", "settings", "wslconfig", "failed"):
                 with self.subTest(locale=locale, size=size, view=view):
                     page = self.open(locale, size, scheme, job=job(index=8, state="failed", error="E: Unable to fetch", finished=9000) if view == "failed" else None)
                     if view in ("create", "tools", "extras"):
@@ -1959,6 +2056,12 @@ ignoredPorts=3000,3001
                     elif view == "restore":
                         self.click(page, "backup")
                         page.locator("curio-tabs [role=tab]").nth(1).click()
+                    elif view == "whole":
+                        self.click(page, "backup")
+                        page.locator("curio-tabs [role=tab]").nth(2).click()
+                    elif view == "move":
+                        self.click(page, "create")
+                        self.click(page, "move")
                     elif view == "volumes":
                         self.click(page, "docker")
                         self.click(page, "dockerKind:volume")

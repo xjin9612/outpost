@@ -24,6 +24,8 @@ export interface Environment {
   version: string | null;
   lastBackup: number | null;
   partial: { kind: JobKind; step: string; plan: Plan; log: string; restored: boolean } | null;
+  /** Windows 正在背景匯入，完成前不能繼續或刪除 */
+  importing: boolean;
 }
 
 export interface Overview {
@@ -32,7 +34,8 @@ export interface Overview {
   environments: Environment[];
 }
 
-export type JobKind = 'create' | 'update' | 'tool';
+/** move 是從搬移檔建立 */
+export type JobKind = 'create' | 'move' | 'update' | 'tool';
 export type JobState = 'working' | 'done' | 'failed' | 'stopped';
 
 export interface Job {
@@ -52,7 +55,7 @@ export interface Job {
   log: string;
 }
 
-/** Ubuntu 的下載進度；查不到檔案大小時 total 是 null */
+/** Ubuntu 的下載進度，或匯出檔目前的大小；查不到檔案大小時 total 是 null */
 export interface Download {
   bytes: number;
   total: number | null;
@@ -154,6 +157,8 @@ export const api = {
   checkUpdate: (name: string) => call<{ current: string | null; latest: string; steps: string[] }>('check_update', { name }),
   /** 回傳略過的項目 */
   backup: (name: string, target: string, options: string[], password: string) => call<string[]>('backup', { name, target, options, password }),
+  /** 把整個環境匯出成一個沒有加密的檔案，會先停止它 */
+  exportAll: (name: string, guid: string, target: string) => call<void>('export_all', { name, guid, target }),
   preview: (name: string, source: string, password: string) => call<Changes>('preview', { name, source, password }),
   restore: (name: string, source: string, password: string, plan: string) => call<Restored>('restore', { name, source, password, plan }),
   disk: (name: string) => call<{ size: number; used: number; sparse: boolean }>('disk', { name }),

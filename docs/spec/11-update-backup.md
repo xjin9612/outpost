@@ -20,7 +20,7 @@
 
 ## 匯出
 
-`outpost export [檔案] [--with-ssh]` 把個人設定匯出成一個加密檔。沒有指定檔案時，存成 `~/Downloads/outpost-<日期>-<時間>.tar.gz.age`；`~/Downloads` 不存在時存在家目錄。
+`outpost export [檔案] [--with-ssh]` 把個人設定匯出成一個加密檔。要連同專案與工具搬到另一台電腦，用桌面版的[搬移整個環境](12-desktop.md#搬移整個環境)。沒有指定檔案時，存成 `~/Downloads/outpost-<日期>-<時間>.tar.gz.age`；`~/Downloads` 不存在時存在家目錄。
 
 範圍由 [設定檔](05-config.md) 的 `[backup]` 決定：
 

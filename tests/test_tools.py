@@ -1564,6 +1564,18 @@ class AccountTest(Home):
                 self.assertEqual((self.root / "wsl.conf").read_text(), f"{expected}[user]\ndefault=new\n")
 
 
+class LinksTest(Home):
+    """桌面版檢查搬移來的環境的輔助程式"""
+
+    def test_lists_links_to_missing_folders_only(self):
+        (self.home / "win").symlink_to(self.root / "gone")
+        (self.home / "Downloads").symlink_to(self.root)
+        (self.home / "Screenshots").mkdir()
+        code = LIB.parent / "desktop/src-tauri/src/linux/links.py"
+        r = subprocess.run([sys.executable, str(code)], capture_output=True, text=True, env={**os.environ, "HOME": str(self.home)})
+        self.assertEqual((r.returncode, r.stdout), (0, "broken: ~/win\n"))
+
+
 class InstallTest(Home):
     def test_stops_outside_wsl(self):
         script = LIB.parent / "scripts/install.sh"

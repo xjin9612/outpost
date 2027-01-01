@@ -35,6 +35,7 @@ const RUN: &str = include_str!("linux/run.py");
 const USER: &str = include_str!("linux/user.py");
 const CLONE: &str = include_str!("linux/clone.py");
 const FILE: &str = include_str!("linux/file.py");
+const LINKS: &str = include_str!("linux/links.py");
 
 /// install.sh 的步驟，依執行順序
 const TOOLS: [&str; 12] = ["base", "cli", "git", "python", "node", "java", "db", "sync", "fonts", "shell", "monitor", "docker"];
@@ -128,6 +129,7 @@ impl Drop for Busy<'_> {
 fn plan_steps(kind: &str, plan: &Plan) -> Vec<String> {
     let mut steps = match kind {
         "create" => vec!["setup", "user", "download"],
+        "move" => return vec!["setup".into(), "check".into()],
         "update" => vec!["download"],
         _ => vec![],
     };
@@ -153,22 +155,35 @@ fn remaining_tools(steps: &[String], index: usize) -> String {
 
 /// 同名的 WSL 是上次建立的，只是還沒有完成轉換成 WSL 2
 fn unconverted(record: Option<Record>) -> bool {
-    record.and_then(|r| r.partial).is_some_and(|p| p.kind == "create" && p.step == "setup")
+    record.and_then(|r| r.partial).is_some_and(|p| matches!(p.kind.as_str(), "create" | "move") && p.step == "setup")
 }
 
-/// 建立 WSL 並轉換成 WSL 2。只有建立途中停止時才執行 discard；建立之後停止或失敗都保留，才能接續
+/// 建立 WSL 並轉換成 WSL 2。只有建立途中停止時才執行 abandon
 fn establish(
     found: Option<Distro>,
     create: impl FnOnce() -> Outcome<Distro>,
     convert: impl FnOnce(&Distro) -> Outcome<()>,
-    discard: impl FnOnce(),
+    abandon: impl FnOnce(),
 ) -> Outcome<()> {
     let created = found.map_or_else(create, Ok);
     if matches!(&created, Err(f) if f.code == "stopped") {
-        discard();
+        abandon();
     }
     let distro = created?;
     if distro.wsl2 { Ok(()) } else { convert(&distro) }
+}
+
+/// 停止後找出同名的 WSL。看到它正在匯入，才能確定是這次建立的
+fn left_behind(look: impl Fn() -> Option<Distro>, wait: impl Fn()) -> Option<Distro> {
+    let mut found = None;
+    for _ in 0..20 {
+        found = look();
+        if found.as_ref().is_some_and(|d| d.installing) {
+            break;
+        }
+        wait();
+    }
+    found
 }
 
 fn length(path: &Path) -> u64 {
@@ -231,6 +246,15 @@ fn in_state(status: &Value, steps: &[String], state: &str) -> Vec<String> {
     steps.iter().filter(|s| status["steps"][s.as_str()]["state"] == state).cloned().collect()
 }
 
+/// adopt 的判斷結果；WSL 自己的訊息是 None
+fn belongs(line: &str) -> Option<bool> {
+    match line {
+        "outpost" => Some(true),
+        "other" => Some(false),
+        _ => None,
+    }
+}
+
 /// 缺少的步驟補裝一次，仍然缺少才算失敗
 fn settle(missing: impl Fn() -> Outcome<Vec<String>>, repair: impl FnOnce(&str) -> Outcome<()>) -> Outcome<()> {
     let found = missing()?;
@@ -286,14 +310,20 @@ fn save(target: &Path, write: impl FnOnce(&mut File) -> io::Result<bool>) -> Out
         .ok_or_else(|| Fault::new("system", ""))??;
     let written = write(&mut file);
     drop(file);
-    let result = match written {
-        Ok(true) => rename_new(&temporary, target),
-        Ok(false) => Err(io::Error::other("incomplete")),
-        Err(error) => Err(error),
+    let written = written.and_then(|complete| if complete { Ok(()) } else { Err(io::Error::other("incomplete")) });
+    publish(&temporary, target, written.map_err(Fault::from))
+}
+
+/// 把寫好的暫存檔換成正式檔名，不取代同名的檔案。沒有寫好或換不了時刪掉暫存檔
+fn publish(temporary: &Path, target: &Path, written: Outcome<()>) -> Outcome<()> {
+    let rename = || {
+        rename_new(temporary, target).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => Fault::new("exists", target.display().to_string()),
+            _ => Fault::from(error),
+        })
     };
-    result.map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        if taken(&error) { Fault::new("exists", target.display().to_string()) } else { Fault::from(error) }
+    written.and_then(|()| rename()).inspect_err(|_| {
+        let _ = std::fs::remove_file(temporary);
     })
 }
 
@@ -473,8 +503,11 @@ impl Engine {
     /// previous 是先前執行的紀錄；第一次執行時是空的
     fn launch(self: &Arc<Self>, request: Request, steps: Vec<String>, index: usize, previous: Partial) -> Outcome<()> {
         let busy = self.begin("job")?;
-        // 帳號已經存在時才驗證；建立帳號之前，這是要設定的新密碼
-        if !matches!(steps[index].as_str(), "setup" | "user") {
+        if wsl::find(&request.name).is_some_and(|d| d.installing) {
+            return Err(Fault::new("importing", ""));
+        }
+        // 帳號已經存在時才驗證；建立帳號之前，這是要設定的新密碼。搬移沿用原本的帳號，用不到密碼
+        if request.kind != "move" && !matches!(steps[index].as_str(), "setup" | "user") {
             let data = json!({ "args": ["sudo", "-k", "true"], "password": request.password, "env": {} });
             let mut child = wsl::python(&request.name, false).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
             let mut stdin = child.stdin.take().ok_or_else(|| Fault::new("system", ""))?;
@@ -554,6 +587,7 @@ impl Engine {
                     self.check(log, wsl::python(&request.name, false), &wsl::python_input(CLONE, data))?;
                 }
                 "extras" => self.extras(request, log)?,
+                "check" if request.kind == "move" => self.adopt(request, log)?,
                 "restart" | "check" => self.verify(request, log)?,
                 _ => {
                     self.install(request, log, index)?;
@@ -572,15 +606,26 @@ impl Engine {
         if found.as_ref().is_some_and(|d| !unconverted(self.store.get(&d.guid))) {
             return Err(Fault::new("duplicate", &request.name));
         }
-        // 下載時還沒有建立任何東西，停止後不能進入清理，否則會刪掉這段期間自己建立的同名 WSL
-        let image = if found.is_none() { self.image(log)? } else { None };
+        let image = match request.kind.as_str() {
+            _ if found.is_some() => None,
+            "move" => {
+                File::open(&request.plan.archive).map_err(|e| Fault::new("archive", e.to_string()))?;
+                Some(PathBuf::from(&request.plan.archive))
+            }
+            _ => self.image(log)?,
+        };
         if found.is_none() && wsl::find(&request.name).is_some() {
             return Err(Fault::new("duplicate", &request.name));
         }
         let guids = wsl::distros().into_iter().map(|d| d.guid);
         let others: Vec<_> = guids.filter(|guid| found.as_ref().is_none_or(|d| d.guid != *guid)).collect();
-        let partial =
-            Partial { kind: "create".into(), step: "setup".into(), plan: request.plan.clone(), log: log.id.clone(), ..Partial::default() };
+        let partial = Partial {
+            kind: request.kind.clone(),
+            step: "setup".into(),
+            plan: request.plan.clone(),
+            log: log.id.clone(),
+            ..Partial::default()
+        };
         self.change(|job| job.created = found.is_some());
         let create = || {
             let distro = self.create(request, log, image.as_deref(), &others, &partial)?;
@@ -588,26 +633,30 @@ impl Engine {
             Ok(distro)
         };
         let convert = |distro: &Distro| self.check(log, wsl::wsl(&["--set-version", &distro.name, "2"]), &[]);
-        establish(found, create, convert, || self.discard(request, log, &others, &partial))
+        establish(found, create, convert, || self.abandon(request, log, &others, &partial))
     }
 
-    /// 移除建立到一半的 WSL。移除失敗時留下紀錄，才能從首頁繼續
-    fn discard(&self, request: &Request, log: &Log, others: &[String], partial: &Partial) {
-        std::thread::sleep(Duration::from_secs(2));
-        let Some(distro) = wsl::find(&request.name).filter(|d| !others.contains(&d.guid)) else { return };
-        if wsl::wsl(&["--unregister", &distro.name]).status().is_ok_and(|s| s.success()) {
-            self.write(log, "INFO   Removed the unfinished WSL");
-        } else {
+    /// 結束 wsl.exe 之後，WSL 仍會在背景匯入完，期間不能移除。記成未完成的環境，由使用者繼續或刪除。
+    /// 沒有看到匯入的同名 WSL，可能是使用者在這段期間自己建立的，不動它
+    fn abandon(&self, request: &Request, log: &Log, others: &[String], partial: &Partial) {
+        let look = || wsl::find(&request.name).filter(|d| !others.contains(&d.guid));
+        let Some(distro) = left_behind(look, || std::thread::sleep(Duration::from_millis(100))) else { return };
+        if distro.installing {
             let _ = self.store.update(&distro.guid, |r| r.partial = Some(partial.clone()));
             self.change(|job| job.created = true);
-            self.write(log, "WARN   Could not remove the unfinished WSL");
+            self.write(log, "WARN   Windows is still importing the WSL in the background");
+        } else {
+            self.change(|job| job.warnings.push("left".into()));
+            self.write(log, "WARN   Left a WSL with the same name alone");
         }
     }
 
     /// 建立 WSL 並記成未完成的環境。others 是開始之前已有的 WSL；沒有 image 時由 WSL 自己下載
     fn create(&self, request: &Request, log: &Log, image: Option<&Path>, others: &[String], partial: &Partial) -> Outcome<Distro> {
         let at = now();
-        let until = at + if image.is_some() { IMPORT_LIMIT } else { DOWNLOAD_LIMIT };
+        // 搬移檔可能有數十 GB
+        let quick = image.is_some() && request.kind != "move";
+        let until = at + if quick { IMPORT_LIMIT } else { DOWNLOAD_LIMIT };
         self.store.add_pending(Pending { at, until, name: request.name.clone(), existing: others.to_vec(), partial: partial.clone() })?;
         let image = image.map(|path| path.display().to_string());
         let source = image.as_deref().map_or(vec![DISTRO], |path| vec!["--from-file", path]);
@@ -673,24 +722,30 @@ impl Engine {
             let code = self.run(log, command, &[], false, |l| last = l.to_owned())?;
             Ok((code, last))
         };
-        let (finished, wait) = mpsc::channel::<()>();
-        let result = std::thread::scope(|scope| {
-            scope.spawn(move || {
-                while wait.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
-                    let _ = self.app.emit("downloaded", json!({ "bytes": length(part), "total": total }));
-                }
-                let _ = self.app.emit("downloaded", Value::Null);
-            });
-            let result = persist(attempt, || length(part), || std::thread::sleep(Duration::from_secs(5)));
-            drop(finished);
-            result
-        });
+        let result =
+            self.watched("downloaded", part, total, || persist(attempt, || length(part), || std::thread::sleep(Duration::from_secs(5))));
         let (code, last) = result?;
         // 伺服器不支援續傳，下次從頭下載
         if code == CURL_NO_RESUME {
             std::fs::remove_file(part)?;
         }
         if code == 0 { Ok(()) } else { Err(Fault::new("failed", last)) }
+    }
+
+    /// 執行 work 期間，每秒以 event 回報 path 目前的大小；結束時回報 null
+    fn watched<T>(&self, event: &str, path: &Path, total: Option<u64>, work: impl FnOnce() -> T) -> T {
+        let (finished, wait) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while wait.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let _ = self.app.emit(event, json!({ "bytes": length(path), "total": total }));
+                }
+                let _ = self.app.emit(event, Value::Null);
+            });
+            let result = work();
+            drop(finished);
+            result
+        })
     }
 
     fn create_user(&self, request: &Request, log: &Log) -> Outcome<()> {
@@ -798,6 +853,34 @@ impl Engine {
             return Err(Fault::new("failed", "SHA256"));
         }
         self.check(log, wsl::system("tar.exe", &["-xf"], &[&archive, Path::new("-C"), work]), &[])
+    }
+
+    /// 確認搬移來的是 outpost 的環境並記下版本。沒有密碼可以補裝，不完整的工具只列出
+    fn adopt(&self, request: &Request, log: &Log) -> Outcome<()> {
+        // 以輸出分辨，才不會把 WSL 啟動失敗當成沒有 outpost
+        const LOOK: &str = "if [ -d /usr/local/lib/outpost ]; then echo outpost; else echo other; fi";
+        let (mut ours, mut last) = (None, String::new());
+        self.run(log, wsl::wsl(&["-d", &request.name, "--exec", "sh", "-c", LOOK]), &[], false, |l| {
+            ours = belongs(l).or(ours);
+            last = l.to_owned();
+        })?;
+        match ours {
+            Some(true) => {}
+            Some(false) => return Err(Fault::new("foreign", "")),
+            None => return Err(Fault::new("failed", last)),
+        }
+        let status = self.query(&request.name, &["status"])?;
+        let incomplete = TOOLS.iter().any(|tool| status["steps"][tool]["selected"] == true && status["steps"][tool]["state"] != "complete");
+        let mut broken = false;
+        let links = wsl::python_input(LINKS, json!({}));
+        self.run(log, wsl::python(&request.name, false), &links, false, |l| broken |= l.starts_with("broken: "))?;
+        let found = [(incomplete, "moved"), (broken, "links")];
+        let warnings = found.into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_owned()).collect();
+        self.change(|job| job.warnings = warnings);
+        let distro = wsl::find(&request.name).ok_or_else(|| Fault::new("gone", ""))?;
+        let version = status["version"].as_str().map(str::to_owned);
+        self.write(log, &format!("✓ outpost {}", version.as_deref().unwrap_or("?")));
+        Ok(self.store.update(&distro.guid, |r| r.version = version)?)
     }
 
     /// 選的工具都完整才算完成。還原的設定可能要求新的目錄，所以缺少的步驟先補裝
@@ -958,6 +1041,29 @@ impl Engine {
         })
     }
 
+    /// 把整個 WSL 匯出成一個沒有加密的檔案，可以在另一台電腦建立相同的環境。寫完整後才換成正式檔名。
+    /// guid 是使用者看到的環境，同名但已經換成另一個時不匯出
+    pub fn export_all(&self, name: &str, guid: &str, target: &Path) -> Outcome<()> {
+        if target.exists() {
+            return Err(Fault::new("exists", target.display().to_string()));
+        }
+        let folder = target.parent().filter(|p| p.is_dir()).ok_or_else(|| Fault::new("folder", target.display().to_string()))?;
+        self.recorded("export", name, |log| {
+            if !wsl::output(&["--help"]).contains("--format") {
+                return Err(Fault::new("old", ""));
+            }
+            let distro = same(wsl::find(name), guid).ok_or_else(|| Fault::new("gone", name))?;
+            // 先停止，檔案才不會在匯出途中變動
+            self.check(log, wsl::wsl(&["--terminate", &distro.name]), &[])?;
+            let part = folder.join(format!(".outpost-{}.tmp", now()));
+            let path = part.display().to_string();
+            let export = || self.check(log, wsl::wsl(&["--export", &distro.name, &path, "--format", "tar.gz"]), &[]);
+            publish(&part, target, self.watched("exported", &part, None, export))?;
+            self.write(log, &format!("✓ {}", target.display()));
+            Ok(self.store.update(&distro.guid, |r| r.last_backup = Some(now()))?)
+        })
+    }
+
     fn download(&self, name: &str, path: &str, target: &Path) -> Outcome<()> {
         let (mut child, stdin) = self.linux_file(name, "get", path)?;
         drop(stdin);
@@ -1031,7 +1137,10 @@ impl Engine {
     pub fn delete(&self, name: &str, guid: &str) -> Outcome<Option<String>> {
         self.recorded("delete", name, |log| {
             let distro = same(wsl::find(name), guid).ok_or_else(|| Fault::new("gone", name))?;
-            let unregister = || self.check(log, wsl::wsl(&["--unregister", &distro.name]), &[]);
+            let unregister = || {
+                let result = self.check(log, wsl::wsl(&["--unregister", &distro.name]), &[]);
+                result.map_err(|fault| if distro.installing { Fault::new("importing", "") } else { fault })
+            };
             let left = unregistered(&self.store, &distro, unregister, || same(wsl::find(name), guid).is_some())?;
             let left = left.map(|path| path.display().to_string());
             if let Some(path) = &left {
@@ -1114,8 +1223,8 @@ mod tests {
     }
 
     #[test]
-    fn stopping_removes_only_what_is_still_being_created() {
-        let distro = |wsl2| Distro { guid: "{a}".into(), name: "dev".into(), disk: "ext4.vhdx".into(), wsl2 };
+    fn stopping_looks_for_what_is_left_only_while_creating() {
+        let distro = |wsl2| Distro { guid: "{a}".into(), name: "dev".into(), disk: "ext4.vhdx".into(), wsl2, installing: false };
         fn stopped<T>() -> Outcome<T> {
             Err(Fault::new("stopped", ""))
         }
@@ -1130,11 +1239,11 @@ mod tests {
                 call("convert");
                 converted
             };
-            let result = establish(found, create, convert, || call("discard")).map_err(|f| f.code);
+            let result = establish(found, create, convert, || call("abandon")).map_err(|f| f.code);
             (result, calls.into_inner().unwrap().join(","))
         };
         assert_eq!(run(None, Ok(distro(true)), Ok(())), (Ok(()), "create".into()));
-        assert_eq!(run(None, stopped(), Ok(())), (Err("stopped"), "create,discard".into()));
+        assert_eq!(run(None, stopped(), Ok(())), (Err("stopped"), "create,abandon".into()));
         assert_eq!(run(None, Err(Fault::new("failed", "")), Ok(())), (Err("failed"), "create".into()));
         // 首次轉換，以及重試或從首頁繼續
         for (found, created, before) in [(None, Ok(distro(false)), "create,"), (Some(distro(false)), stopped(), "")] {
@@ -1144,11 +1253,33 @@ mod tests {
     }
 
     #[test]
+    fn only_a_wsl_seen_importing_belongs_to_the_stopped_job() {
+        // 依序是每次查詢時的狀態：None 是沒有同名的 WSL，true 是正在匯入
+        let run = |states: &[Option<bool>]| {
+            let at = std::cell::Cell::new(0);
+            let look = || {
+                let state = *states.get(at.get()).unwrap_or(states.last().unwrap());
+                state.map(|installing| Distro { guid: "{a}".into(), name: "dev".into(), disk: "x".into(), wsl2: true, installing })
+            };
+            left_behind(look, || at.set(at.get() + 1)).map(|d| d.installing)
+        };
+        assert_eq!(run(&[None]), None);
+        assert_eq!(run(&[Some(false)]), Some(false));
+        assert_eq!(run(&[None, Some(true), Some(false)]), Some(true));
+    }
+
+    #[test]
+    fn other_messages_do_not_decide_whose_environment_it_is() {
+        assert_eq!(["outpost", "other", "wsl: outpost"].map(belongs), [Some(true), Some(false), None]);
+    }
+
+    #[test]
     fn continues_only_its_own_unconverted_environment() {
         let record = |kind: &str, step: &str| {
             Some(Record { partial: Some(Partial { kind: kind.into(), step: step.into(), ..Partial::default() }), ..Record::default() })
         };
-        assert!(unconverted(record("create", "setup")));
+        assert!(unconverted(record("create", "setup")) && unconverted(record("move", "setup")));
+        assert_eq!(plan_steps("move", &Plan::default()), ["setup", "check"]);
         assert!(!unconverted(record("create", "user")) && !unconverted(record("update", "setup")));
         assert!(!unconverted(Some(Record::default())) && !unconverted(None));
     }
@@ -1190,7 +1321,8 @@ mod tests {
             existing: vec!["{old}".into()],
             partial: Partial { log: format!("{name}.log"), ..Partial::default() },
         };
-        let distro = |guid: &str, name: &str| Distro { guid: guid.into(), name: name.into(), disk: "x".into(), wsl2: true };
+        let distro =
+            |guid: &str, name: &str| Distro { guid: guid.into(), name: name.into(), disk: "x".into(), wsl2: true, installing: false };
         let pending = || vec![entry(1, "first"), entry(2, "second"), entry(3, "old")];
         let listed = [distro("{old}", "old"), distro("{b}", "Second")];
         let (found, waiting) = match_pending(pending(), &listed, 10);
@@ -1203,7 +1335,7 @@ mod tests {
 
     #[test]
     fn deletes_only_the_confirmed_environment() {
-        let found = || Some(Distro { guid: "{a}".into(), name: "dev".into(), disk: "x".into(), wsl2: true });
+        let found = || Some(Distro { guid: "{a}".into(), name: "dev".into(), disk: "x".into(), wsl2: true, installing: false });
         assert!(same(found(), "{a}").is_some());
         assert!(same(found(), "{b}").is_none() && same(None, "{a}").is_none());
     }
@@ -1213,7 +1345,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("outpost-delete-{}", std::process::id()));
         let store = Store::new(&folder).unwrap();
         let disk = folder.join("ext4.vhdx");
-        let distro = |wsl2| Distro { guid: "{a}".into(), name: "dev".into(), disk: disk.clone(), wsl2 };
+        let distro = |wsl2| Distro { guid: "{a}".into(), name: "dev".into(), disk: disk.clone(), wsl2, installing: false };
         store.update("{a}", |_| {}).unwrap();
         // 取消註冊失敗，或回報成功但仍在清單裡時，環境還在，要保留紀錄
         assert!(unregistered(&store, &distro(true), || Err(Fault::new("failed", "")), || false).is_err());

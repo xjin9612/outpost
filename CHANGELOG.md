@@ -8,8 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Desktop app
 - Keeps the downloaded Ubuntu image, about 400 MB, so that new environments don't download it again. You can delete it in the settings
 - Continues an interrupted Ubuntu download, and shows the size and the percentage
+- Moves a whole environment to another PC: export it to one file under "Backup and restore", then choose "Create from a file" on the other PC. The file is not encrypted
 
 ### Fixed
+- Stopping while an environment is being created never deletes another WSL with the same name. If Windows is still importing, the home page shows it, and you can continue or delete it afterwards
 - When the app was closed by force while creating an environment, creating another one no longer makes it forget the first
 
 ## [1.1.0] - 2027-01-01
