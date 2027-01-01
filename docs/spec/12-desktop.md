@@ -28,6 +28,7 @@ flowchart TD
     R -->|Windows API| W[字型安裝]
 ```
 
+- 不顯示 WebView2 的右鍵選單，也停用 `F5`、`Ctrl+R`、`Ctrl+P`，因為重新整理會清掉輸入到一半的內容。
 - 以 [Tauri](https://v2.tauri.app/) 建置。介面是原生 TypeScript 與 curiobox 元件，不用前端框架，也不打包。
 - 安裝、更新、備份與還原由 WSL 內的 `outpost` 執行，和指令列相同。桌面版從 `== <步驟>` 判斷進度，以 `outpost status` 判斷是否完整。
 - 字型安裝與壓縮由 Rust 執行，做法與 `outpost.cmd`、`compact.ps1` 相同，字型的版本與雜湊直接讀取 `outpost.cmd`。不在背景執行 PowerShell 腳本，防毒軟體會把這種行為判定為惡意程式。

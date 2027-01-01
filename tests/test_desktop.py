@@ -364,6 +364,18 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(self.calls(page, "read_log")[-1], {"id": "1-create-dev.log"})
         expect(page.locator(".logRail [data-current=true]")).to_contain_text("建立 dev")
 
+    def test_browser_menu_and_shortcuts_are_disabled(self):
+        page = self.open()
+        self.create(page)
+        page.evaluate("window.seen = []; for (const type of ['contextmenu', 'keydown']) window.addEventListener(type, e => { if (e.key !== 'Control') seen.push(e.defaultPrevented); })")
+        page.locator("h1").click(button="right")
+        page.locator("#account input").click(button="right")
+        for keys in ("F5", "Control+r", "Control+p"):
+            page.keyboard.press(keys)
+        page.keyboard.press("Control+a")
+        self.assertEqual(page.evaluate("window.seen"), [True] * 5 + [False])
+        self.assertEqual(page.locator("#account input").input_value(), "dev")
+
     def test_ubuntu_download_is_visible(self):
         page = self.start()
         headline = page.locator("#headline")
