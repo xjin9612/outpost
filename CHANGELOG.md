@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - The environment details no longer list fnm's download folder as a Node.js version
+- Docker cleanup says that Docker is not installed, instead of unreachable, when only the Windows command of Docker Desktop is found
 
 ## [1.0.0] - 2027-01-01
 
