@@ -33,7 +33,7 @@
 | 虛擬硬碟 | 做法 |
 |---|---|
 | 一般 | 執行 `wsl --manage <名稱> --compact`，會停止該 WSL；其他 WSL 不受影響 |
-| 稀疏（`.wslconfig` 設定 `sparseVhd=true` 後新建的） | 不能壓縮，改在 WSL 內執行 `fstrim`，不會停止該 WSL |
+| 稀疏（`.wslconfig` 設定 `sparseVhd=true` 後新建的） | 不能壓縮，改在 WSL 內執行 `fstrim`，不會停止該 WSL。稀疏模式有虛擬硬碟損毀的回報，桌面版會列出關閉的指令。關閉時 Windows 會重新配置已釋放的空間（[MS-FSCC](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/6a884fe5-3da1-4abb-84c4-f419d349d878)），檔案占滿原本的大小後才能壓縮，所以桌面版同時提醒先確認磁碟空間；空間不夠時不關閉，改用「釋放空間」 |
 
 - 壓縮一般的虛擬硬碟，需要支援 `--compact` 的 WSL；沒有時提示執行 `wsl --update`。
 - 壓縮後確認該 WSL 能啟動與寫入；不行時提示執行 `wsl --shutdown`。

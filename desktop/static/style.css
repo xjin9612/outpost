@@ -221,6 +221,8 @@ curio-logs{margin-top:8px;--log-height:100%}
 .backupGrid .rule{margin:4px 0}
 .backupGrid .note{margin-top:12px}
 #account{margin-bottom:8px}
+.command{margin-top:8px}
+.command code{min-width:0;overflow-wrap:anywhere}
 .problem code{display:block;margin-top:4px;font-size:13px}
 #dialog curio-field{margin-bottom:16px}
 #alert:not(:empty){position:absolute;left:var(--pad);bottom:84px;padding:8px 12px;background:var(--warn);border-radius:var(--radius)}

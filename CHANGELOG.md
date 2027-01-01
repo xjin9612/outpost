@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Desktop app
 - Shows a red dot on the settings button when a new version of the app can be downloaded
+- Recommends turning off sparse mode when you compact a sparse disk, and shows the command
 
 ## [1.2.0] - 2027-01-01
 
