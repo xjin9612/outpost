@@ -793,7 +793,8 @@ class OutpostTest(Home):
         (fake / "dpkg-query").write_text('#!/bin/sh\ncase "$3" in gh) printf 99.0.0 ;; git) printf "1:2.53.0-1ubuntu1" ;; *) exit 1 ;; esac\n')
         for name in ("yq", "dpkg-query"):
             (fake / name).chmod(0o755)
-        for version in ("v24.1.0", "v26.2.0"):
+        # fnm 把下載中的檔案放在 .downloads
+        for version in ("v24.1.0", "v26.2.0", ".downloads"):
             (self.home / ".local/share/fnm/node-versions" / version).mkdir(parents=True)
         with mock.patch.dict(os.environ, PATH=str(fake) + ":/usr/bin:/bin"):
             versions = outpost.step_versions()

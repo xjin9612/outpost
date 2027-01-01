@@ -179,7 +179,7 @@ def step_versions() -> dict[str, list[tuple[str, list[str]]]]:
     home = Path.home()
 
     def folders(path: Path) -> list[str]:
-        names = [p.name.removeprefix("v") for p in path.glob("*") if p.is_dir() and not p.is_symlink()]
+        names = [p.name.removeprefix("v") for p in path.glob("[!.]*") if p.is_dir() and not p.is_symlink()]
         return sorted(names, key=lambda n: [int(x) for x in re.findall(r"\d+", n)], reverse=True)
 
     def json_version(path: Path) -> list[str]:
