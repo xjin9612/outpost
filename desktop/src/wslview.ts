@@ -1,7 +1,7 @@
 import type { WslSetup } from './api.js';
 import { list, num, t, type Key } from './i18n.js';
-import { $, btn, esc, icon, note, panel, primary, segment, small, waiting, warn } from './ui.js';
-import { answersFrom, build, suggestMemory, supports, SWITCHES, USES, type Answers, type Built, type Line, type Switch, type Use } from './wslconfig.js';
+import { $, btn, esc, icon, note, panel, primary, small, waiting, warn } from './ui.js';
+import { answersFrom, build, choices, supports, SWITCHES, type Answers, type Built, type Choice, type Line, type Switch, type Use } from './wslconfig.js';
 
 const FILE = '%UserProfile%\\.wslconfig';
 
@@ -14,6 +14,7 @@ let built: Built;
 
 const HINTS: Record<Switch, Key> = { keep: 'keepHint', mirrored: 'mirroredHint', lowest: 'lowestHint' };
 const NEEDS: Partial<Record<Switch, Key>> = { keep: 'keepNeeds', mirrored: 'mirroredNeeds' };
+const SHARES: Record<Use, Key> = { light: 'shareLess', ide: 'shareMiddle', heavy: 'shareMore' };
 const USE_NAMES: Record<Use, Key> = { light: 'useLight', ide: 'useIde', heavy: 'useHeavy' };
 const RISKS = { firewall: 'riskFirewall', autoMemoryReclaim: 'riskReclaim', sparseVhd: 'riskSparse' } as const;
 
@@ -56,12 +57,27 @@ function specs({ memory, processors, wsl }: WslSetup): string {
     ${spec('wslVersion', wsl ? wsl.join('.') : t('unknown'))}</dl>`;
 }
 
-function allocation({ memory }: WslSetup): string {
-  const suggested = suggestMemory(memory, answers.use);
-  const limit = suggested ?? memory / 2;
-  return `<div class="line"><p>${t('wslLimit')}<b>${num(limit)}\u00a0GB</b>${suggested === null ? `<small>${t('byDefault')}</small>` : ''}</p>
-    <p>${t('forWindows')}<b>${num(memory - limit)}\u00a0GB</b></p></div>
-    <div class="meter" aria-hidden="true"><i style="width:${(limit / memory * 100).toFixed(1)}%"></i></div>`;
+const chosen = (options: Choice[]) => options.find(({ uses }) => uses.includes(answers.use))!;
+
+function choice({ uses, limit, spare }: Choice, { memory }: WslSetup): string {
+  const use = uses[0]!;
+  return `<label class="use"><span><input type="radio" name="use" value="${use}" ${uses.includes(answers.use) ? 'checked' : ''}><b>${t(SHARES[use])}</b></span>
+    <small>${list(uses.map(u => t(USE_NAMES[u])))}</small>
+    <span>WSL <b>${num(limit)}\u00a0GB</b></span><span>Windows <b>${num(memory - limit)}\u00a0GB</b></span>${spare ? `<small>${t('spare', { n: num(spare) })}</small>` : ''}</label>`;
+}
+
+/** 只有一種結果時直接說明，不讓人選沒有差別的選項 */
+function share(setup: WslSetup, options: Choice[]): string {
+  if (options.length > 1) {
+    return `<h2 id="useTitle">${t('useTitle')}</h2><div class="uses" role="radiogroup" aria-labelledby="useTitle">${options.map(o => choice(o, setup)).join('')}</div>`;
+  }
+  const { limit } = chosen(options);
+  const sizes = { total: num(setup.memory), wsl: num(limit), rest: num(setup.memory - limit) };
+  return `<h2 id="useTitle">${t('shareTitle')}</h2><p class="only">${t('shareOnly', sizes)}</p>`;
+}
+
+function allocation({ memory }: WslSetup, options: Choice[]): string {
+  return `<div class="meter" aria-hidden="true"><i style="width:${(chosen(options).limit / memory * 100).toFixed(1)}%"></i></div>`;
 }
 
 function option(id: Switch, able: boolean): string {
@@ -116,10 +132,10 @@ export function wslView(): string {
   if (!setup || !ready) return heading('') + waiting(t('loading'));
   built = build(setup, answers);
   const able = supports(setup);
-  const uses = USES.map((use): [string, string] => [use, t(USE_NAMES[use])]);
+  const options = choices(setup, answers);
   return heading(specs(setup)) + panel(`<div class="columns">
-      <section class="scroller asks" aria-labelledby="useTitle"><h2 id="useTitle">${t('useTitle')}</h2>
-        ${segment('use', uses, answers.use, t('useTitle'))}<div id="allocation">${allocation(setup)}</div>
+      <section class="scroller asks" aria-labelledby="useTitle"><div id="share" data-options="${esc(JSON.stringify(options))}">${share(setup, options)}</div>
+        <div id="allocation">${allocation(setup, options)}</div>
         ${SWITCHES.map(id => option(id, able[id])).join('')}</section>
       <section class="scroller result" aria-labelledby="previewTitle">${preview(setup)}</section></div>
     <footer><div class="apply">${apply(setup)}</div>
@@ -134,11 +150,17 @@ export function syncWsl() {
   $<HTMLElement>('#dockerNote')!.innerHTML = answers.mirrored && supports(setup).mirrored ? warn('dockerNetwork') : '';
 }
 
-/** 選項不重畫，焦點與動畫才不會中斷 */
+/** 選項有變動才重畫，焦點與動畫才不會中斷 */
 function update() {
   if (!setup) return;
   built = build(setup, answers);
-  $<HTMLElement>('#allocation')!.innerHTML = allocation(setup);
+  const options = choices(setup, answers);
+  const element = $<HTMLElement>('#share')!;
+  if (element.dataset.options !== JSON.stringify(options)) {
+    element.dataset.options = JSON.stringify(options);
+    element.innerHTML = share(setup, options);
+  }
+  $<HTMLElement>('#allocation')!.innerHTML = allocation(setup, options);
   $<HTMLElement>('.result')!.innerHTML = preview(setup);
   $<HTMLElement>('.apply')!.innerHTML = apply(setup);
   syncWsl();

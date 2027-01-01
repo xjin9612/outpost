@@ -57,11 +57,13 @@ flowchart TD
 
 | 設定 | 加入的條件 |
 |---|---|
-| `memory` | Windows 可用的實體記憶體（四捨五入到整數 GB），減去留給 Windows 的量，最多四分之三。一般使用留 8 GB，IDE 與瀏覽器留 12 GB，高記憶體用量留 16 GB。結果不超過一半時不加入，沿用 WSL 的預設值 |
-| `processors` | 選高記憶體用量，而且超過 4 個時，留 2 個給 Windows。原本就給得更少時不調高 |
+| `memory` | Windows 可用的實體記憶體（四捨五入到整數 GB），減去留給 Windows 的量，最多四分之三。選「少一點」留 8 GB，「適中」留 12 GB，「多一點」留 16 GB。結果不超過一半時不加入，沿用 WSL 的預設值 |
+| `processors` | 選「多一點」，而且超過 4 個時，留 2 個給 Windows。原本就給得更少時不調高 |
 | `instanceIdleTimeout=-1` | 選擇讓服務繼續執行，而且 WSL 是 2.5.4 以上 |
 | `networkingMode=mirrored` | 選擇使用鏡像網路，而且 Windows 組建是 22621 以上 |
 | `autoMemoryReclaim=gradual` | 選擇把閒置記憶體用量降到最低 |
+
+要留多少資源給 Windows 由使用者選擇，每個選項直接列出 WSL 與 Windows 各得多少。建議相同的選項合併；全部相同時不顯示選項，只說明建議的分配，例如記憶體 16 GB 以下、處理器上限也不需要調整的電腦。
 
 已經有 `.wslconfig` 時，在原本的內容上修改：
 

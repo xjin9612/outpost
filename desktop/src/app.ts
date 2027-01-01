@@ -1221,7 +1221,6 @@ document.addEventListener('toggle', event => {
 function choose(element: CurioElement) {
   const { key } = element.dataset;
   const value = element.dataset.values?.split(',')[element.at] ?? '';
-  if (key === 'use') return answerUse(value);
   if (key === 'onlyBad') {
     onlyBad = value === 'bad';
     const shown = logs.find(e => e.id === record);
@@ -1254,6 +1253,7 @@ document.addEventListener('change', event => {
   const { detail } = event as CustomEvent<{ value?: string; values?: string[]; tags?: string[] }>;
   if (element.matches('.picks input')) pick(event.target as HTMLInputElement);
   else if (element.matches('[data-switch]')) answerSwitch(event.target as HTMLInputElement);
+  else if (element.matches('.use input')) answerUse((event.target as HTMLInputElement).value);
   else if (element.matches('curio-segment')) choose(element);
   else if (element.matches('curio-choice')) select(element, detail.values ?? []);
   else if (element.matches('curio-tags')) {

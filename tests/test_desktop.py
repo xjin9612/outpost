@@ -1305,21 +1305,40 @@ ignoredPorts=3000,3001
 
     def test_config_page_starts_from_the_existing_file(self):
         own = "[wsl2]\nmemory={}\nprocessors={}\nnetworkingMode=Mirrored\n[experimental]\nautoMemoryReclaim=gradual"
-        for existing, use, on in ((None, "IDE＋瀏覽器", ["keep"]), ("", "IDE＋瀏覽器", []), (own.format("24GB", 10), "一般使用", ["mirrored", "lowest"]),
-                                  (own.format("20480MB", 10), "IDE＋瀏覽器", ["mirrored", "lowest"]), (own.format("16GB", 8), "IDE＋瀏覽器", ["mirrored", "lowest"]),
-                                  ("[wsl2]\nprocessors=8\n[general]\ninstanceIdleTimeout=-1", "高記憶體用量", ["keep"])):
+        for existing, use, on in ((None, "適中", ["keep"]), ("", "適中", []), (own.format("24GB", 10), "少一點", ["mirrored", "lowest"]),
+                                  (own.format("20480MB", 10), "適中", ["mirrored", "lowest"]), (own.format("16GB", 8), "適中", ["mirrored", "lowest"]),
+                                  ("[wsl2]\nprocessors=8\n[general]\ninstanceIdleTimeout=-1", "多一點", ["keep"])):
             with self.subTest(existing):
                 page = self.open_config(existing=existing)
-                expect(page.locator("[data-key=use] [aria-checked=true]")).to_have_text(use)
+                expect(page.locator(".use:has(:checked)")).to_contain_text(use)
                 self.assertEqual(page.evaluate("[...document.querySelectorAll('[data-switch]:checked')].map(e => e.dataset.switch)"), on)
+
+    def test_config_page_only_offers_choices_that_differ(self):
+        def shown(page):
+            return [" ".join(text.replace("\u00a0", " ").split()) for text in page.locator(".use").all_inner_texts()]
+
+        self.assertEqual(shown(self.open_config()), [
+            "少一點 一般使用 WSL 24 GB Windows 8 GB", "適中 IDE 與瀏覽器 WSL 20 GB Windows 12 GB", "多一點 大型程式或遊戲 WSL 16 GB Windows 16 GB 另留 2 個處理器"])
+        # 前兩種的建議相同，預設選的是第二種
+        page = self.open_config(memory=64)
+        self.assertEqual(shown(page), ["少一點 一般使用、IDE 與瀏覽器 WSL 48 GB Windows 16 GB", "多一點 大型程式或遊戲 WSL 48 GB Windows 16 GB 另留 2 個處理器"])
+        expect(page.get_by_role("radio", name="少一點")).to_be_checked()
+        # 現有的處理器上限更低，三種都不會改它
+        page = self.open_config(memory=16, existing="[wsl2]\nmemory=8GB\nprocessors=4")
+        self.assertEqual(shown(page), [])
+        expect(page.locator(".asks")).to_contain_text("建議 WSL 最多使用 8 GB，留 8 GB 給 Windows")
+        # 存檔後現有的檔案變了，選項跟著更新
+        page.evaluate("Object.assign(window.replies, { pick: 'D:\\\\x' }); window.replies.wsl_setup.existing = '[wsl2]\\nprocessors=10'")
+        self.click(page, "saveConfig")
+        expect(page.locator(".use")).to_have_count(2)
 
     def test_config_page_updates_and_copies(self):
         page = self.open_config(existing="[wsl2]\nmemory=24GB\nfirewall=false\n")
         expect(page.locator(".changed")).to_have_text("設定和現有的檔案相同")
         expect(page.locator(".risks")).to_contain_text("firewall=false")
-        page.locator("[data-key=use]").get_by_text("IDE").click()
+        page.get_by_role("radio", name="適中").check()
         expect(page.locator(".changed")).to_have_text("memory 24GB → 20GB")
-        expect(page.locator("#allocation")).to_contain_text("12 GB")
+        self.assertEqual(page.locator("#allocation i").evaluate("e => e.style.width"), "62.5%")
         mirrored = page.get_by_role("switch", name="使用鏡像網路")
         mirrored.focus()
         page.keyboard.press("Space")
@@ -1362,12 +1381,12 @@ ignoredPorts=3000,3001
     def test_config_page_compares_with_the_file_it_just_saved(self):
         page = self.open_config()
         page.evaluate("window.replies.pick = window.replies.wsl_setup.target")
-        page.locator("[data-key=use]").get_by_text("一般使用").click()
+        page.get_by_role("radio", name="少一點").check()
         page.evaluate("async () => { const { configFile } = await import('/js/wslview.js'); Object.assign(window.replies.wsl_setup, { existing: configFile().text, target: 'D:\\\\other' }) }")
         self.click(page, "saveConfig")
         expect(page.locator(".changed")).to_have_text("設定和現有的檔案相同")
         expect(page.locator(".apply")).to_contain_text("後生效")
-        page.locator("[data-key=use]").get_by_text("IDE").click()
+        page.get_by_role("radio", name="適中").check()
         expect(page.locator(".changed")).to_have_text("memory 24GB → 20GB")
         expect(page.locator(".apply")).to_contain_text("取代")
         self.click(page, "saveConfig")
@@ -1415,13 +1434,13 @@ ignoredPorts=3000,3001
 
     def test_config_answers_survive_a_change_of_language(self):
         page = self.open_config()
-        page.locator("[data-key=use]").get_by_text("一般使用").click()
+        page.get_by_role("radio", name="少一點").check()
         page.get_by_role("switch", name="使用鏡像網路").check()
         self.click(page, "settings")
         page.locator("[data-key=lang]").get_by_text("English").click()
         page.evaluate("window.replies.wsl_setup.target = 'D:\\\\other'")
         self.click(page, "wslconfig")
-        expect(page.locator("[data-key=use] [aria-checked=true]")).to_have_text("Light use")
+        expect(page.locator(".use:has(:checked)")).to_contain_text("Less")
         self.assertTrue(page.get_by_role("switch", name="Use mirrored networking").is_checked())
         expect(page.locator(".editor")).to_contain_text("8 GB stays with Windows")
 
