@@ -5,9 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2027-01-01
+
 ### Desktop app
 - Shows a red dot on the settings button when a new version of the app can be downloaded
-- Recommends turning off sparse mode when you compact a sparse disk, and shows the command
+- Recommends turning off sparse mode when you compact a sparse disk. Shows the command and how much space the disk takes up until you compact it
 
 ## [1.2.0] - 2027-01-01
 
@@ -64,7 +66,8 @@ First release.
 - Suggests a `.wslconfig` that suits your PC and how you use it. It never changes your existing file
 - Every operation keeps a log that you can read in the app
 
-[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/xjin9612/outpost/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/xjin9612/outpost/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/xjin9612/outpost/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/xjin9612/outpost/releases/tag/v1.0.0
