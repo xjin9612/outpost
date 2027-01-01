@@ -157,7 +157,7 @@ npm ci
 npm run tauri build
 ```
 
-Rust 版本固定在 [rust-toolchain.toml](../../rust-toolchain.toml)，rustup 會自動安裝。Node.js 的主版本寫在 [desktop/.node-version](../../desktop/.node-version)，fnm 等版本管理工具可以讀取；介面測試使用的 Python 寫在 [desktop/.python-version](../../desktop/.python-version)。
+Rust 版本固定在 [rust-toolchain.toml](../../rust-toolchain.toml)，rustup 會自動安裝，有新版時由 [monthly.yml](../../.github/workflows/monthly.yml) 提醒。Node.js 的主版本寫在 [desktop/.node-version](../../desktop/.node-version)，fnm 等版本管理工具可以讀取；介面測試使用的 Python 寫在 [desktop/.python-version](../../desktop/.python-version)。
 
 | 測試 | 執行 |
 |---|---|

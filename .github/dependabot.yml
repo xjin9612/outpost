@@ -1,6 +1,6 @@
 # 和 docs/spec/02-install-script.md 的版本規則相同，只採用發佈滿 14 天的版本；安全更新不受 cooldown 限制
 # 主版本更新不併入群組，各自一個 PR
-# 不在這裡的手動升級：versions.env 要同時換 SHA256；ci.yml 的 Playwright 版本不在相依清單裡。都由 monthly.yml 提醒；
+# 不在這裡的手動升級，由 monthly.yml 提醒：versions.env 要同時換 SHA256；ci.yml 的 Playwright 版本不在相依清單裡；
 # rust-toolchain.toml 查不到發佈日期，cooldown 沒有作用
 version: 2
 updates:
