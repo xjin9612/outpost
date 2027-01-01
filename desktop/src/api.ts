@@ -14,8 +14,13 @@ export interface Plan {
 
 export interface Environment {
   name: string;
+  /** WSL 的識別碼；刪掉再建立同名的環境時不同 */
+  guid: string;
+  /** 虛擬硬碟所在的資料夾 */
+  folder: string;
   running: boolean;
-  size: number;
+  /** WSL 1 沒有虛擬硬碟，是 null */
+  size: number | null;
   version: string | null;
   lastBackup: number | null;
   partial: { kind: JobKind; step: string; plan: Plan; log: string; restored: boolean } | null;
@@ -147,6 +152,8 @@ export const api = {
   restore: (name: string, source: string, password: string, plan: string) => call<Restored>('restore', { name, source, password, plan }),
   disk: (name: string) => call<{ size: number; used: number; sparse: boolean }>('disk', { name }),
   compact: (name: string, sparse: boolean) => call<void>('compact', { name, sparse }),
+  /** 刪除整個 WSL，無法復原。回傳沒有刪掉的檔案 */
+  delete: (name: string, guid: string) => call<string | null>('delete', { name, guid }),
   dockerList: (name: string) => call<DockerUsage>('docker_list', { name }),
   dockerClean: (name: string, keys: string[]) => call<Cleaned>('docker_clean', { name, keys }),
   wslSetup: () => call<WslSetup>('wsl_setup'),

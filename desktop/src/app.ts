@@ -65,6 +65,8 @@ let status: Status | null = null;
 let update: { current: string | null; latest: string; steps: string[] } | null = null;
 let disk: { size: number; used: number; sparse: boolean } | null = null;
 let compacting = false;
+/** 正在刪除的環境名稱 */
+let deleting = '';
 let backupPage: BackupPage = 'save';
 let backupPlan = { folders: [] as string[], selected: [] as string[], exclude: [] as string[], keys: false, adding: false, expanded: false };
 /** 建立好的備份檔，以及略過的項目 */
@@ -97,6 +99,7 @@ let locked = false;
 let missed: (() => void)[] = [];
 
 const environment = (): Environment | undefined => data.environments.find(e => e.name === current) ?? data.environments[0];
+const diskSize = (env: Environment) => (env.size === null ? t('noSize') : size(env.size));
 const name = (step: string) => (has(step) ? t(step) : step);
 const info = (tool: string) => (has(`${tool}Info`) ? t(`${tool}Info` as Key) : '');
 const selectedTools = () => TOOLS.filter(tool => REQUIRED.includes(tool) || plan.tools.includes(tool));
@@ -117,6 +120,7 @@ function frame() {
 }
 
 function homeView(): string {
+  if (deleting) return heading('home', '', '') + waiting(t('deleting', { name: deleting }));
   // 剛建立的環境還不在清單裡，這時顯示別的環境會讓操作對象和畫面不同
   const missing = current !== '' && !data.environments.some(e => e.name === current);
   if (!loaded || missing) return heading('home', '', '') + waiting(t('loading'));
@@ -147,7 +151,7 @@ function unfinished(env: Environment, partial: NonNullable<Environment['partial'
   return `<article class="work"><div class="scroller"><h2>${esc(env.name)}</h2>${warn('stoppedHint', { step: name(partial.step) })}
     <p class="mt">${t('resumeHint')}</p>
     <div class="mt">${account}${field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' })}${archive}</div></div>
-    <footer>${btn('showLog', 'showLog', { icon: 'log' })}${primary('resume', 'resume', 'right', 'end')}</footer></article>`;
+    <footer>${btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' })}${btn('showLog', 'showLog', { icon: 'log' })}${primary('resume', 'resume', 'right', 'end')}</footer></article>`;
 }
 
 function overview(env: Environment): string {
@@ -159,10 +163,10 @@ function overview(env: Environment): string {
     ? button('update', t('upgrade', { v: latest }), { icon: 'update', cls: 'soft wide' })
     : `<span class="ok">${latest ? icon('circle') + t('latest') : ''}</span>`;
   return `<article class="overview"><div class="hero"><div><h2>${esc(env.name)}</h2><div class="os">Ubuntu 26.04 LTS<i></i>WSL 2<i></i>${t(env.running ? 'running' : 'stopped')}</div>
-    ${primary('terminal', 'terminal', 'terminal')}</div>${machine()}</div>
+    <div class="start">${primary('terminal', 'terminal', 'terminal')}${btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' })}</div></div>${machine()}</div>
     <div class="facts">
       ${fact('package', 'version', known ? env.version! : t('unknown'), upgrade)}
-      ${fact('drive', 'used', size(env.size), btn('compact', 'compactShort', { icon: 'compact', cls: 'soft wide' }))}
+      ${fact('drive', 'used', diskSize(env), btn('compact', 'compactShort', { icon: 'compact', cls: 'soft wide' }))}
       ${fact('backup', 'lastBackup', env.lastBackup ? ago(env.lastBackup) : t('never'), btn('backup', 'backup', { icon: 'backup', cls: 'soft wide' }), env.lastBackup ? 'text' : 'text never')}
     </div>
     <div class="tiles">${tile('details', 'details', 'details')}${tile('docker', 'cleanDocker', 'container')}</div></article>`;
@@ -443,7 +447,7 @@ function aboutText(): string {
 const recordTitle = (entry: LogEntry) => t(`log${capital(entry.kind)}` as Key, { name: entry.name });
 const recordNote = (entry: LogEntry) => t('logNote', { state: t(entry.state), time: when(entry.at) });
 const recordIcon = (entry: LogEntry) =>
-  entry.state === 'failed' ? 'warn' : ({ create: 'cube', update: 'update', tool: 'tools', compact: 'compact', docker: 'container' }[entry.kind] ?? 'backup');
+  entry.state === 'failed' ? 'warn' : ({ create: 'cube', update: 'update', tool: 'tools', compact: 'compact', docker: 'container', delete: 'trash' }[entry.kind] ?? 'backup');
 
 function logsView(): string {
   const entry = logs.find(e => e.id === record);
@@ -1000,6 +1004,55 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     else tell(result);
   },
 
+  askDelete: () => {
+    const env = environment();
+    if (!env) return;
+    form.confirmName = '';
+    const [before = '', after = ''] = t('deleteTitle', { name: '|' }).split('|');
+    dialog({
+      title: t('deleteTitle', { name: env.name }),
+      titleHtml: `${esc(before)}${esc(env.name)}<button type="button" class="copy" data-action="copyName" aria-label="${t('copyName')}" title="${t('copyName')}">${icon('copy')}</button>${esc(after)}`,
+      body: `${warn('deleteWarn')}<div class="facing">${row('location', env.folder)}${row('used', diskSize(env))}
+        ${row('lastBackup', env.lastBackup ? ago(env.lastBackup) : t('never'))}</div>${field('confirmName', { label: 'confirmName', room: 'badConfirm' })}`,
+      actions: btn('dismiss', 'cancel') + btn(`goDelete:${env.guid}`, 'deleteNow', { icon: 'trash', kind: 'primary', cls: 'danger' }),
+      focus: '#confirmName',
+    });
+  },
+  copyName: async () => {
+    // 訊息列在對話框後面，結果改顯示在按鈕與欄位上
+    const copied = await navigator.clipboard.writeText(environment()?.name ?? '').then(() => true, () => false);
+    if (!copied) return void reject('confirmName', 'copyNameFailed');
+    const copy = $<HTMLElement>('#dialog .copy');
+    if (copy) copy.innerHTML = icon('check');
+    copy?.setAttribute('aria-label', t('nameCopied'));
+    const input = $('#confirmName')?.$<HTMLInputElement>('input');
+    input?.focus();
+    input?.select();
+  },
+  goDelete: async guid => {
+    const env = data.environments.find(e => e.guid === guid);
+    if (!env) return closeDialog();
+    if (form.confirmName !== env.name) return void reject('confirmName', 'badConfirm', { name: env.name });
+    closeDialog();
+    deleting = env.name;
+    render('heading');
+    let left: string | null = null;
+    try {
+      left = await api.delete(env.name, guid);
+      data.environments = data.environments.filter(e => e !== env);
+      current = environment()?.name ?? '';
+    } finally {
+      deleting = '';
+      arrive('home', readHome);
+    }
+    // arrive 會清掉錯過的訊息，所以最後才顯示
+    const path = left;
+    if (path === null) return tell(() => say(t('deleted', { name: env.name })));
+    const show = () => explainLeft(env.name, path);
+    if (isAside(view)) missed.push(show);
+    else show();
+  },
+
   docker: () => {
     resetDocker();
     void go('docker', load(() => api.dockerList(current), setDocker));
@@ -1131,6 +1184,15 @@ function explainReadonly() {
   });
 }
 
+function explainLeft(name: string, path: string) {
+  dialog({
+    title: t('leftTitle', { name }),
+    body: `<p>${t('leftHint')}</p><p><code>${esc(path)}</code></p>`,
+    actions: primary('dismiss', 'understood'),
+    focus: '[data-action=dismiss]',
+  });
+}
+
 /** 預覽還原。有項目可以確認時回傳 true */
 async function previewRestore(): Promise<boolean> {
   if (!need('archive') || !need('decrypt')) return false;
@@ -1184,6 +1246,11 @@ document.addEventListener('action', event => {
   if (!action) return;
   if (ALWAYS.includes(action)) void Promise.resolve(actions[action]!('', '')).catch(error => say(explain(error)));
   else void act(action, trigger);
+});
+
+document.addEventListener('click', event => {
+  const copy = (event.target as Element).closest<CurioElement>('button.copy');
+  if (copy) void act(copy.dataset.action!, copy);
 });
 
 document.addEventListener('input', event => {

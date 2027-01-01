@@ -62,8 +62,12 @@ struct Installer(Cached);
 #[serde(rename_all = "camelCase")]
 struct Environment {
     name: String,
+    guid: String,
+    /// 虛擬硬碟所在的資料夾
+    folder: String,
     running: bool,
-    size: u64,
+    /// WSL 1 沒有虛擬硬碟，查不到大小
+    size: Option<u64>,
     version: Option<String>,
     last_backup: Option<u64>,
     partial: Option<Partial>,
@@ -129,8 +133,10 @@ fn overview(engine: App) -> Value {
             let record = engine.store.get(&d.guid).unwrap_or_default();
             Environment {
                 name: d.name.clone(),
+                guid: d.guid.clone(),
+                folder: d.disk.parent().unwrap_or(&d.disk).display().to_string(),
                 running,
-                size: std::fs::metadata(&d.disk).map_or(0, |m| m.len()),
+                size: std::fs::metadata(&d.disk).ok().map(|m| m.len()),
                 version: record.version,
                 last_backup: record.last_backup,
                 partial: record.partial,
@@ -266,6 +272,11 @@ fn disk(name: String) -> Result<Value, Fault> {
 #[tauri::command(async)]
 fn compact(engine: App, name: String, sparse: bool) -> Result<(), Fault> {
     engine.compact(&name, sparse)
+}
+
+#[tauri::command(async)]
+fn delete(engine: App, name: String, guid: String) -> Result<Option<String>, Fault> {
+    engine.delete(&name, &guid)
 }
 
 #[tauri::command(async)]
@@ -436,6 +447,7 @@ fn main() {
             restore,
             disk,
             compact,
+            delete,
             docker_list,
             docker_clean,
             wsl_setup,
