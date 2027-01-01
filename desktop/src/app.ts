@@ -1100,7 +1100,8 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     invalidate();
   },
 
-  logs: () => aside('logs', readLogs()),
+  // 從進度畫面進去時，直接打開這次的紀錄
+  logs: () => (view === 'progress' ? actions.showLog!('', '') : aside('logs', readLogs())),
   showLog: () => {
     onlyBad = false;
     aside('logs', readLogs(() => job?.log ?? environment()?.partial?.log ?? record));

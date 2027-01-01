@@ -351,6 +351,19 @@ class DesktopTest(unittest.TestCase):
         expect(page.locator("#headline")).to_contain_text("另一個 WSL 正在執行 Docker 服務")
         expect(page.locator('#jobActions [data-action="showLog"]')).to_be_visible()
 
+    def test_history_opens_the_current_run(self):
+        entries = [{"id": "1-create-dev.log", "kind": "create", "name": "dev", "at": 0, "state": "stopped"}, *REPLIES["list_logs"]]
+        page = self.start(list_logs=entries)
+        # 先前只看有問題的紀錄，這次的紀錄仍要出現在清單裡
+        self.click(page, "logs")
+        page.locator("curio-segment").get_by_text("有問題").click()
+        self.click(page, "return")
+        self.send(page, index=15, state="done", finished=5000)
+        page.evaluate("window.replies.list_logs[0].state = 'done'")
+        self.click(page, "logs")
+        self.assertEqual(self.calls(page, "read_log")[-1], {"id": "1-create-dev.log"})
+        expect(page.locator(".logRail [data-current=true]")).to_contain_text("建立 dev")
+
     def test_ubuntu_download_is_visible(self):
         page = self.start()
         headline = page.locator("#headline")
@@ -1042,7 +1055,7 @@ class DesktopTest(unittest.TestCase):
         expect(page.locator(".logRail curio-button")).to_have_count(1)
         expect(page.locator("curio-terminal .pin")).to_contain_text("timed out")
         self.click(page, "copyLog")
-        expect(page.locator("#message")).to_have_text("已複製日誌。")
+        expect(page.locator("#message")).to_have_text("已複製紀錄。")
         self.click(page, "return")
         self.assertEqual(page.locator("#password input").input_value(), "right")
 
