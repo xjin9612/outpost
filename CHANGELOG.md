@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Desktop app
+- Keeps the downloaded Ubuntu image, about 400 MB, so that new environments don't download it again. You can delete it in the settings
+- Continues an interrupted Ubuntu download, and shows the size and the percentage
+
 ### Fixed
 - When the app was closed by force while creating an environment, creating another one no longer makes it forget the first
 

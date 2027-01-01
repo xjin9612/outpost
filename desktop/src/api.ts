@@ -52,6 +52,12 @@ export interface Job {
   log: string;
 }
 
+/** Ubuntu 的下載進度；查不到檔案大小時 total 是 null */
+export interface Download {
+  bytes: number;
+  total: number | null;
+}
+
 export interface Status {
   version: string | null;
   /** versions 是工具名稱與實際安裝的版本，查不到版本時清單是空的 */
@@ -152,6 +158,9 @@ export const api = {
   restore: (name: string, source: string, password: string, plan: string) => call<Restored>('restore', { name, source, password, plan }),
   disk: (name: string) => call<{ size: number; used: number; sparse: boolean }>('disk', { name }),
   compact: (name: string, sparse: boolean) => call<void>('compact', { name, sparse }),
+  /** 存好的 Ubuntu 映像檔；complete 是 false 表示只下載了一部分 */
+  savedImage: () => call<{ size: number; complete: boolean }>('saved_image'),
+  clearImage: () => call<void>('clear_image'),
   /** 刪除整個 WSL，無法復原。回傳沒有刪掉的檔案 */
   delete: (name: string, guid: string) => call<string | null>('delete', { name, guid }),
   dockerList: (name: string) => call<DockerUsage>('docker_list', { name }),

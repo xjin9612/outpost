@@ -22,6 +22,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsh",
         "languages": ["TradChinese", "English"],
         "displayLanguageSelector": false,
         "installerIcon": "../../assets/icon/outpost.ico",

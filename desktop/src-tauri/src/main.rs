@@ -3,6 +3,7 @@
 
 mod engine;
 mod fonts;
+mod image;
 mod logs;
 mod store;
 mod wsl;
@@ -275,6 +276,16 @@ fn compact(engine: App, name: String, sparse: bool) -> Result<(), Fault> {
 }
 
 #[tauri::command(async)]
+fn saved_image(engine: App) -> image::Saved {
+    image::saved(&engine.images)
+}
+
+#[tauri::command(async)]
+fn clear_image(engine: App) -> Result<(), Fault> {
+    engine.clear_image()
+}
+
+#[tauri::command(async)]
 fn delete(engine: App, name: String, guid: String) -> Result<Option<String>, Fault> {
     engine.delete(&name, &guid)
 }
@@ -418,7 +429,7 @@ fn main() {
             let logs = Logs::new(&root)?;
             logs.app(&format!("INFO   outpost desktop {}", app.package_info().version));
             let repo = std::env::var("OUTPOST_REPO").unwrap_or_else(|_| REPO.into());
-            app.manage(Arc::new(Engine::new(app.handle().clone(), Store::new(&root)?, logs, repo)));
+            app.manage(Arc::new(Engine::new(app.handle().clone(), Store::new(&root)?, logs, repo, root.join("images"))));
             let handle = app.handle().clone();
             std::thread::spawn(move || reload_if_blank(&handle));
             Ok(())
@@ -449,6 +460,8 @@ fn main() {
             disk,
             compact,
             delete,
+            saved_image,
+            clear_image,
             docker_list,
             docker_clean,
             wsl_setup,
