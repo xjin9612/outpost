@@ -302,7 +302,8 @@ fn save_config(path: String, text: String) -> Result<(), Fault> {
 
 #[tauri::command(async)]
 fn list_logs(engine: App) -> Vec<Entry> {
-    engine.logs.list()
+    let active = engine.recording();
+    engine.logs.list(active.as_deref())
 }
 
 #[tauri::command(async)]

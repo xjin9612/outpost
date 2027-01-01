@@ -101,6 +101,8 @@ pub struct Engine {
     pub logs: Logs,
     pub repo: String,
     busy: Mutex<Option<&'static str>>,
+    /// 正在寫入的紀錄
+    recording: Mutex<Option<String>>,
     active: Mutex<Option<Active>>,
     input: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
@@ -111,7 +113,9 @@ pub struct Busy<'a>(&'a Engine);
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
+        *self.0.recording.lock().unwrap() = None;
         *self.0.busy.lock().unwrap() = None;
+        let _ = self.0.app.emit("idle", ());
     }
 }
 
@@ -288,6 +292,7 @@ impl Engine {
             logs,
             repo,
             busy: Mutex::default(),
+            recording: Mutex::default(),
             active: Mutex::default(),
             input: Mutex::default(),
             child: Mutex::default(),
@@ -323,6 +328,10 @@ impl Engine {
 
     pub fn busy(&self) -> Option<&'static str> {
         *self.busy.lock().unwrap()
+    }
+
+    pub fn recording(&self) -> Option<String> {
+        self.recording.lock().unwrap().clone()
     }
 
     pub fn job(&self) -> Option<Job> {
@@ -429,6 +438,7 @@ impl Engine {
             Some(log) => log,
             None => self.logs.create(&request.kind, &request.name)?,
         };
+        *self.recording.lock().unwrap() = Some(log.id.clone());
         let job = Job {
             kind: request.kind.clone(),
             name: request.name.clone(),
@@ -783,6 +793,7 @@ impl Engine {
     fn recorded<T>(&self, kind: &'static str, name: &str, work: impl FnOnce(&Log) -> Outcome<T>) -> Outcome<T> {
         let _busy = self.begin(kind)?;
         let log = self.logs.create(kind, name)?;
+        *self.recording.lock().unwrap() = Some(log.id.clone());
         let result = work(&log);
         if let Err(fault) = &result {
             self.write(&log, &format!("ERROR  {}: {}", fault.code, fault.detail));
@@ -878,11 +889,7 @@ impl Engine {
     }
 
     pub fn preview(&self, name: &str, source: &str, password: &str) -> Outcome<Value> {
-        let _busy = self.begin("restore")?;
-        let log = self.logs.create("preview", name)?;
-        let result = self.import(&log, name, source, password, &["--list"]);
-        log.end(if result.is_ok() { "done" } else { "failed" });
-        parse(&result?.1)
+        self.recorded("preview", name, |log| parse(&self.import(log, name, source, password, &["--list"])?.1))
     }
 
     /// 變更和預覽時不同就不還原。回傳實際新增、取代與略過的數量，以及原檔保留的位置
