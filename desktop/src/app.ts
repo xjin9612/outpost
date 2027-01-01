@@ -8,10 +8,10 @@ import {
 } from './ui.js';
 import { answerSwitch, answerUse, configFile, hasNewer, savedSetup, setSetup, syncWsl, waitForSetup, wslView } from './wslview.js';
 
-type View = 'home' | 'create' | 'progress' | 'backup' | 'details' | 'update' | 'compact' | 'docker' | 'settings' | 'logs' | 'wslconfig';
+type View = 'home' | 'create' | 'move' | 'progress' | 'backup' | 'details' | 'update' | 'compact' | 'docker' | 'settings' | 'logs' | 'wslconfig';
 type Theme = 'system' | 'light' | 'dark';
 type Page = 'basic' | 'tools' | 'extras' | 'review';
-type BackupPage = 'save' | 'saved' | 'restore' | 'preview' | 'restored';
+type BackupPage = 'save' | 'saved' | 'restore' | 'preview' | 'restored' | 'whole' | 'exported';
 /** 讀取資料，回傳把結果放進畫面的動作 */
 type Load = () => Promise<() => void>;
 
@@ -35,6 +35,10 @@ const MAX_LINES = 2000;
 /** 錯誤摘要附上的紀錄行數 */
 const ERROR_LINES = 20;
 const KEPT_FOLDER = '~/.local/state/outpost/';
+/** 提醒附上的指令 */
+const REPAIRS: Record<string, string> = {
+  warn_links: 'for f in ~/win ~/Downloads ~/Screenshots; do [ -e "$f" ] || rm -f "$f"; done; outpost update --only shell',
+};
 
 const emptyPlan = (): Plan => ({ account: '', location: '', tools: [...OPTIONAL], archive: '', ssh: false, gitName: '', gitEmail: '', font: false, version: '' });
 
@@ -69,6 +73,10 @@ let status: Status | null = null;
 let update: { current: string | null; latest: string; steps: string[] } | null = null;
 let disk: { size: number; used: number; sparse: boolean } | null = null;
 let compacting = false;
+/** 正在匯出整個環境 */
+let exporting = false;
+/** 匯出檔目前的大小 */
+let exported = 0;
 /** 正在刪除的環境名稱 */
 let deleting = '';
 let backupPage: BackupPage = 'save';
@@ -136,9 +144,9 @@ function homeView(): string {
   }
   const env = environment();
   if (!env) {
-    return heading('home', '', '') + panel(`<div class="empty">${machine()}<h2>${t('empty')}</h2><p>${t('emptyHint')}</p>${primary('create', 'create', 'plus')}</div>`);
+    return heading('home', '', '') + panel(`<div class="empty">${machine()}<h2>${t('empty')}</h2><p>${t('emptyHint')}</p>${primary('create', 'create', 'plus')}${btn('move', 'fromFile', { icon: 'folder', kind: 'quiet' })}</div>`);
   }
-  const state = (e: Environment) => t(e.partial ? 'unfinished' : e.running ? 'running' : 'stopped');
+  const state = (e: Environment) => t(e.importing ? 'importing' : e.partial ? 'unfinished' : e.running ? 'running' : 'stopped');
   const items = data.environments.map(e =>
     nav(`env:${e.name}`, e.name, { note: state(e), icon: 'cube', selected: e === env, dot: e.running ? 'run' : 'off' }));
   const rail = `<nav class="rail"><h2>${t('local')}${count(items.length)}</h2>${items.join('')}</nav>`;
@@ -149,13 +157,20 @@ function homeView(): string {
 }
 
 function unfinished(env: Environment, partial: NonNullable<Environment['partial']>): string {
+  const remove = btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' });
+  if (env.importing) {
+    return `<article class="work"><div class="scroller"><h2>${esc(env.name)}</h2><div class="status working mt">${icon('package')}${t('importing')}</div>
+      <p class="mt">${t('importingHint')}</p></div><footer>${remove}${btn('showLog', 'showLog', { icon: 'log' })}</footer></article>`;
+  }
   const archive = partial.plan.archive && !partial.restored ? field('archivePassword', { label: 'archivePass', password: true }) : '';
   const account = BEFORE_ACCOUNT.includes(partial.step)
     ? field('account', { value: partial.plan.account, hint: 'accountHint', room: 'badAccount' }) : '';
+  // 搬移沿用原本的帳號，用不到密碼
+  const secrets = partial.kind === 'move' ? '' : account + field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' }) + archive;
   return `<article class="work"><div class="scroller"><h2>${esc(env.name)}</h2>${warn('stoppedHint', { step: name(partial.step) })}
     <p class="mt">${t('resumeHint')}</p>
-    <div class="mt">${account}${field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' })}${archive}</div></div>
-    <footer>${btn('askDelete', 'deleteEnv', { icon: 'trash', kind: 'quiet' })}${btn('showLog', 'showLog', { icon: 'log' })}${primary('resume', 'resume', 'right', 'end')}</footer></article>`;
+    <div class="mt">${secrets}</div></div>
+    <footer>${remove}${btn('showLog', 'showLog', { icon: 'log' })}${primary('resume', 'resume', 'right', 'end')}</footer></article>`;
 }
 
 function overview(env: Environment): string {
@@ -192,20 +207,28 @@ function createView(): string {
     const [title, symbol] = titles[target];
     return nav(`page:${target}`, t(title), { note: pageNote(target), icon: i < at ? 'circle' : symbol, selected: i === at, disabled: i > reached });
   });
-  const footer = (at ? btn('prev', 'prev', { icon: 'back' }) : btn('home', 'cancel'))
+  const footer = (at ? btn('prev', 'prev', { icon: 'back' }) : btn('move', 'fromFile', { icon: 'folder', kind: 'quiet' }) + btn('home', 'cancel'))
     + (page === 'review' ? primary('install', 'install', 'download') : primary('next', 'next', 'right', 'end'));
   const step = `<span class="stepOf">${t('stepOf', { a: num(at + 1), b: num(PAGES.length) })}</span>`;
   return heading('create', step) + panel(`<nav class="rail createNav">${items.join('')}</nav>
     <article class="work ${page}"><div class="scroller"><h2 tabindex="-1">${t(page)}</h2>${createPage()}</div><footer>${footer}</footer></article>`, 'split');
 }
 
+const placeFields = () => pair(
+  field('name', { value: form.name, hint: 'nameHint', room: 'badName' }),
+  fileField('location', 'folder', { placeholder: t('byWSL'), hint: 'locHint', room: 'badPath' }),
+);
+
+function moveView(): string {
+  return heading('fromFile', '') + panel(`<div class="scroller"><p>${t('moveHint')}</p>
+    <div class="mt">${fileField('archive', 'file', { label: 'moveFile' })}</div>${placeFields()}<div class="mt">${note('moveNote')}</div></div>
+    <footer>${btn('home', 'cancel')}${primary('startMove', 'startMove', 'download')}</footer>`, 'work');
+}
+
 function createPage(): string {
   switch (page) {
     case 'basic':
-      return pair(
-        field('name', { value: form.name, hint: 'nameHint', room: 'badName' }),
-        fileField('location', 'folder', { placeholder: t('byWSL'), hint: 'locHint', room: 'badPath' }),
-      ) + '<div class="rule"></div>' + field('account', { value: form.account, hint: 'accountHint', room: 'badAccount' })
+      return placeFields() + '<div class="rule"></div>' + field('account', { value: form.account, hint: 'accountHint', room: 'badAccount' })
         + pair(field('password', { label: 'linuxPass', password: true, hint: 'pwdHint' }), field('repeat', { label: 'confirm', password: true }));
     case 'tools':
       return `<h3>${t('required')}</h3><p>${list(REQUIRED.map(name))}</p><h3 class="mt">${t('optional')}</h3>
@@ -238,11 +261,15 @@ function timeline(active: Job): string {
   }).join('');
 }
 
+/** 建立新的環境，不是修改現有的 */
+const isNew = ({ kind }: Job) => kind === 'create' || kind === 'move';
+
 function currentTask(active: Job): string {
   const step = active.steps[active.index] ?? '';
-  if (active.state === 'done') return t(active.kind === 'create' ? 'finished' : 'updated');
+  if (active.state === 'done') return t(isNew(active) ? 'finished' : 'updated');
   if (active.state === 'failed') return t('paused', { step: name(step) });
   if (step === 'setup' && downloaded !== null) return t('doUbuntu');
+  if (step === 'setup' && active.kind === 'move') return t('doMove');
   const key = `do${capital(step)}`;
   return has(key) ? t(key) : t('doing', { tool: name(step) });
 }
@@ -282,7 +309,7 @@ function headline(active: Job): string {
   const { state } = active;
   const symbol = state === 'done' ? 'circle' : state === 'failed' ? 'warn' : 'package';
   const notes = [...active.skipped.map(step => `skip_${step}`), ...new Set(active.warnings.map(w => `warn_${w}`))];
-  const items = notes.map(key => `<p>${esc(name(key))}</p>`).join('');
+  const items = notes.map(key => `<p>${esc(name(key))}</p>${REPAIRS[key] ? `<code>${esc(REPAIRS[key])}</code>` : ''}`).join('');
   const warnings = items && `<div class="problem"><p>${t('warningTitle')}</p>${items}</div>`;
   const detail = state === 'failed' ? problem(active.error ?? '') : state === 'done' ? `<p>${esc(t('ready', { name: active.name }))}</p>${warnings}`
     : downloaded === null ? '' : `<p id="downloaded">${downloadSize()}</p>`;
@@ -295,8 +322,8 @@ function jobActions(active: Job): string {
   if (active.state === 'working') return btn('askStop', 'stopInstall', { icon: 'close' });
   if (active.state === 'failed') {
     const { code } = diagnose(active.error ?? '');
-    // 帳號在首頁更換，直接重試會得到相同的結果
-    if (code === 'account') return btn('showLog', 'showLog', { icon: 'log' }) + primary('leave', 'toHome', 'home');
+    // 帳號在首頁更換，搬移檔也要重新選；直接重試會得到相同的結果
+    if (code === 'account' || code === 'foreign') return btn('showLog', 'showLog', { icon: 'log' }) + primary('leave', 'toHome', 'home');
     const next = code === 'changed' ? primary('reconfirm', 'reconfirm', 'update') : primary('retry', 'retry', 'refresh');
     return btn('leave', 'later') + btn('showLog', 'showLog', { icon: 'log' }) + next;
   }
@@ -312,7 +339,7 @@ function level(line: string): [string, string] {
 function progressView(): string {
   if (!job) return waiting(t('loading'));
   const arrow = `data-arrow="${logOpen ? 'up' : 'down'}"`;
-  return heading(job.kind === 'create' ? 'progress' : 'updating', context(job.name), '') + panel(`
+  return heading(isNew(job) ? 'progress' : 'updating', context(job.name), '') + panel(`
     <ol class="rail timeline" tabindex="0" aria-label="${t('stepList')}">${timeline(job)}</ol>
     <article class="work job ${job.state}"><div class="scroller">
       <div class="jobtop"><div id="headline">${headline(job)}</div>${machine()}</div>
@@ -416,7 +443,17 @@ function restoreForm(): string {
     ${changes.replace.length ? `<div class="move"><p>${t('keptIn')}</p><code>${KEPT_FOLDER}</code></div>` : ''}`;
 }
 
+function wholeForm(): string {
+  return `<h2>${t('whole')}</h2><p>${t('wholeHint')}</p><div class="mt">${fileField('whole', 'save', { label: 'destination', room: 'err_exists' })}</div>
+    ${warn('wholeSecret')}<div class="mt">${note('wholeSize')}</div>`;
+}
+
+const exportedSize = () => t('exportedSize', { size: size(exported) });
+
 function backupView(): string {
+  if (exporting) {
+    return secondary('backup', `<div class="status working">${icon('package')}${t('exporting')}</div><p id="exported">${exportedSize()}</p>${warn('exportBusy')}`);
+  }
   if (!status) return starting('backup');
   const finished = (key: Key, text: string, path: string, more = '') => envHeading('backup') + panel(`<div class="empty">${icon('circle')}<h2>${t(key)}</h2>
     <p>${text}</p>${path ? `<code>${esc(path)}</code>` : ''}${more}${primary('home', 'toHome', 'home')}</div>`);
@@ -428,15 +465,19 @@ function backupView(): string {
     const total = t('result', { a: num(restored.new), b: num(restored.replace), c: num(restored.skip) });
     return finished('restored', restored.kept ? `${total}<br>${t('keptIn')}` : total, restored.kept ?? '');
   }
-  const saving = backupPage === 'save';
-  const tabs = `<curio-tabs plain options="${t('saveTab')},${t('restoreTab')}" value="${t(saving ? 'saveTab' : 'restoreTab')}"></curio-tabs>`;
+  if (backupPage === 'exported') return finished('exported', t('exportedTo'), saved.path, `<p>${t('wholeSecret')}</p>`);
+  const tab: Key = backupPage === 'save' ? 'saveTab' : backupPage === 'whole' ? 'wholeTab' : 'restoreTab';
+  const tabs = `<curio-tabs plain options="${[t('saveTab'), t('restoreTab'), t('wholeTab')].join(',')}" value="${t(tab)}"></curio-tabs>`;
+  const body = { save: saveForm, restore: restoreForm, preview: restoreForm, whole: wholeForm }[backupPage]();
+  const alert = { save: warn('warning'), whole: warn('exportStops'), restore: '', preview: '' }[backupPage];
   const buttons = {
     save: btn('home', 'cancel') + primary('startBackup', 'startBackup', 'lock'),
     restore: btn('home', 'cancel') + primary('preview', 'preview', 'right', 'end'),
+    whole: btn('home', 'cancel') + primary('exportAll', 'exportAll', 'package'),
     preview: btn('editFile', 'back', { icon: 'back' }) + (changes.new.length || changes.replace.length ? primary('restore', 'restore', 'backup') : ''),
   }[backupPage];
-  return envHeading('backup') + panel(`${tabs}<div class="scroller" role="tabpanel">${saving ? saveForm() : restoreForm()}</div>
-    <footer>${saving ? warn('warning') : ''}<span role="alert" id="alert"></span>${buttons}</footer>`, 'work backup');
+  return envHeading('backup') + panel(`${tabs}<div class="scroller" role="tabpanel">${body}</div>
+    <footer>${alert}<span role="alert" id="alert"></span>${buttons}</footer>`, 'work backup');
 }
 
 function settingsView(): string {
@@ -465,7 +506,7 @@ function aboutText(): string {
 const recordTitle = (entry: LogEntry) => t(`log${capital(entry.kind)}` as Key, { name: entry.name });
 const recordNote = (entry: LogEntry) => t('logNote', { state: t(entry.state), time: when(entry.at) });
 const recordIcon = (entry: LogEntry) =>
-  entry.state === 'failed' ? 'warn' : ({ create: 'cube', update: 'update', tool: 'tools', compact: 'compact', docker: 'container', delete: 'trash' }[entry.kind] ?? 'backup');
+  entry.state === 'failed' ? 'warn' : ({ create: 'cube', move: 'cube', update: 'update', tool: 'tools', compact: 'compact', docker: 'container', delete: 'trash' }[entry.kind] ?? 'backup');
 
 function logsView(): string {
   const entry = logs.find(e => e.id === record);
@@ -482,7 +523,7 @@ function logsView(): string {
 }
 
 const views: Record<View, () => string> = {
-  home: homeView, create: createView, progress: progressView, backup: backupView, details: detailsView, update: updateView, compact: compactView,
+  home: homeView, create: createView, move: moveView, progress: progressView, backup: backupView, details: detailsView, update: updateView, compact: compactView,
   docker: () => dockerView(current), settings: settingsView, logs: logsView,
   wslconfig: wslView,
 };
@@ -775,6 +816,12 @@ async function watch() {
       $<HTMLProgressElement>('#headline progress')!.value = progressValue(job);
     }
   });
+  await listen<Download | null>('exported', next => {
+    if (!next) return;
+    exported = next.bytes;
+    const text = $('#exported');
+    if (text) text.textContent = exportedSize();
+  });
   await listen<string>('closing', what => (what === 'job' ? askStop(true) : blockClose()));
 }
 
@@ -786,7 +833,7 @@ function announce(finished: Job) {
 
 function stopEffect(active: Job): string {
   const step = active.steps[active.index] ?? '';
-  return step === 'setup' && !active.created ? t('stopSetup') : t('stopStep', { step: name(step) });
+  return step === 'setup' && !active.created ? t(active.kind === 'move' ? 'stopMove' : 'stopSetup') : t('stopStep', { step: name(step) });
 }
 
 function askStop(closing = false) {
@@ -852,19 +899,27 @@ function invalidate() {
   for (const target of PAGES.slice(at + 1)) $(`[data-action="page:${target}"]`)?.toggleAttribute('disabled', true);
 }
 
+/** 檢查新環境的名稱與安裝位置 */
+async function checkPlace(owner: View): Promise<boolean> {
+  const name = form.name?.trim() ?? '';
+  const location = form.location?.trim() ?? '';
+  if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) return reject('name', 'badName');
+  if (data.names.some(n => n.toLowerCase() === name.toLowerCase())) return reject('name', 'duplicate');
+  if (location && !(await keep(owner, () => api.checkLocation(location)))) {
+    tell(() => reject('location', 'badPath'));
+    return false;
+  }
+  form.name = name;
+  return true;
+}
+
 /** 檢查目前這一頁，正確時把內容收進 plan */
 async function checkPage(): Promise<boolean> {
   const value = (id: string) => form[id]?.trim() ?? '';
   if (page === 'basic') {
-    if (!/^[A-Za-z0-9][\w.-]*$/.test(value('name'))) return reject('name', 'badName');
-    if (data.names.some(n => n.toLowerCase() === value('name').toLowerCase())) return reject('name', 'duplicate');
-    if (value('location') && !(await keep('create', () => api.checkLocation(value('location'))))) {
-      tell(() => reject('location', 'badPath'));
-      return false;
-    }
+    if (!(await checkPlace('create'))) return false;
     if (!checkAccount()) return false;
     if (!matching('password', 'repeat')) return false;
-    form.name = value('name');
     Object.assign(plan, { location: value('location'), account: value('account') });
   }
   if (page === 'extras') {
@@ -952,6 +1007,16 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     form.name = newName();
     render('heading');
   },
+  move: () => {
+    void go('move');
+    form.name = newName();
+    render('heading');
+  },
+  startMove: async () => {
+    if (!need('archive') || !(await checkPlace('move'))) return;
+    const plan = { archive: form.archive!.trim(), location: form.location?.trim() ?? '' };
+    await startJob(() => api.start({ kind: 'move', name: form.name!, plan, password: '' }));
+  },
   prev: () => showPage(PAGES[PAGES.indexOf(page) - 1] ?? 'basic'),
   next: async () => {
     if (await checkPage()) showPage(PAGES[PAGES.indexOf(page) + 1] ?? 'review');
@@ -970,8 +1035,8 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
   resume: async () => {
     form.account ??= environment()?.partial?.plan.account ?? '';
     if ($('#account') && !checkAccount()) return;
-    if (!need('password') || ($('#archivePassword') && !need('archivePassword'))) return;
-    await startJob(() => api.resume(current, form.password!, form.archivePassword ?? '', $('#account') ? form.account!.trim() : ''));
+    if ($('#password') && !need('password') || ($('#archivePassword') && !need('archivePassword'))) return;
+    await startJob(() => api.resume(current, form.password ?? '', form.archivePassword ?? '', $('#account') ? form.account!.trim() : ''));
   },
   retry: async () => {
     await api.retry();
@@ -982,7 +1047,7 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
   dismiss: closeDialog,
   stopNow: async () => {
     const last = await abandon();
-    if (last?.steps[last.index] === 'setup' && !last.created) say(t('startOver'));
+    if (last?.steps[last.index] === 'setup' && !last.created) say(last.warnings.includes('left') ? t('leftAlone', { name: last.name }) : t('startOver'));
   },
   stopClose: async () => {
     await api.stop();
@@ -1133,7 +1198,9 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
       status = next;
       const { include, exclude } = next.backup;
       backupPlan = { folders: [...include], selected: [...include], exclude: [...exclude], keys: false, adding: false, expanded: false };
-      form.destination = `${folder}\\${current}-${stamp()}.tar.gz.age`;
+      const file = `${folder}\\${current}-${stamp()}`;
+      form.destination = `${file}.tar.gz.age`;
+      form.whole = `${file}-whole.tar.gz`;
     }));
   },
   addDir: () => {
@@ -1171,6 +1238,28 @@ const actions: Record<string, (id: string, extra: string) => void | Promise<void
     form.encrypt = form.again = '';
     backupPage = 'saved';
     refresh();
+  },
+  exportAll: async () => {
+    if (!need('whole')) return;
+    const path = form.whole!.trim();
+    const { guid } = environment()!;
+    exporting = true;
+    exported = 0;
+    render('heading');
+    let taken: Key | null = null;
+    try {
+      await lock(() => api.exportAll(current, guid, path));
+      saved = { path, left: [] };
+      backupPage = 'exported';
+    } catch (error) {
+      const code = faultCode(error);
+      if (code !== 'exists' && code !== 'folder') throw error;
+      taken = `err_${code}`;
+    } finally {
+      exporting = false;
+      refresh();
+    }
+    if (taken) tell(() => reject('whole', taken));
   },
   preview: async () => void (await previewRestore()),
   editFile: () => {
@@ -1383,7 +1472,7 @@ document.addEventListener('change', event => {
     backupPlan.exclude = detail.tags ?? [];
     $('summary .count')!.textContent = num(backupPlan.exclude.length);
   } else if (element.matches('curio-tabs')) {
-    const next: BackupPage = detail.value === t('saveTab') ? 'save' : 'restore';
+    const next: BackupPage = detail.value === t('saveTab') ? 'save' : detail.value === t('wholeTab') ? 'whole' : 'restore';
     if (next === backupPage || (backupPage === 'preview' && next === 'restore')) return;
     form.encrypt = form.again = form.decrypt = '';
     backupPage = next;
@@ -1398,6 +1487,8 @@ window.addEventListener('languagechange', () => {
   render();
 });
 window.addEventListener('focus', () => void revisit());
+// 背景匯入完成時沒有通知
+setInterval(() => data.environments.some(env => env.importing) && void revisit(), 5000);
 setInterval(() => {
   if (view === 'progress' && job?.state === 'working') $('#elapsed')!.textContent = elapsed(job);
 }, 1000);

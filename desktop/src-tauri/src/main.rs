@@ -72,6 +72,7 @@ struct Environment {
     version: Option<String>,
     last_backup: Option<u64>,
     partial: Option<Partial>,
+    importing: bool,
 }
 
 /// 從 git 的 refs 清單取最新的正式版；v1.0.0-rc1 這類預覽版不算
@@ -115,7 +116,7 @@ fn overview(engine: App) -> Value {
             engine.store.remove(&guid);
         }
     }
-    let creating = engine.job().filter(|j| j.kind == "create" && j.state == "working").map(|j| j.name);
+    let creating = engine.job().filter(|j| matches!(j.kind.as_str(), "create" | "move") && j.state == "working").map(|j| j.name);
     let environments: Vec<_> = distros
         .iter()
         .filter(|d| Some(&d.name) != creating.as_ref())
@@ -141,6 +142,7 @@ fn overview(engine: App) -> Value {
                 version: record.version,
                 last_backup: record.last_backup,
                 partial: record.partial,
+                importing: d.installing,
             }
         })
         .collect();
@@ -273,6 +275,11 @@ fn disk(name: String) -> Result<Value, Fault> {
 #[tauri::command(async)]
 fn compact(engine: App, name: String, sparse: bool) -> Result<(), Fault> {
     engine.compact(&name, sparse)
+}
+
+#[tauri::command(async)]
+fn export_all(engine: App, name: String, guid: String, target: String) -> Result<(), Fault> {
+    engine.export_all(&name, &guid, Path::new(&target))
 }
 
 #[tauri::command(async)]
@@ -460,6 +467,7 @@ fn main() {
             disk,
             compact,
             delete,
+            export_all,
             saved_image,
             clear_image,
             docker_list,

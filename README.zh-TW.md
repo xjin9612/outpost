@@ -26,7 +26,7 @@
 
 ### 桌面版
 
-從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost-setup.exe`，安裝後按「建立環境」。更新、備份、還原、壓縮、清理 Docker、刪除環境與產生 `.wslconfig` 也在裡面，見 [桌面版](docs/spec/12-desktop.md)。
+從 [最新的正式版](https://github.com/xjin9612/outpost/releases/latest) 下載 `outpost-setup.exe`，安裝後按「建立環境」。更新、備份、還原、把整個環境搬到另一台電腦、壓縮、清理 Docker、刪除環境與產生 `.wslconfig` 也在裡面，見 [桌面版](docs/spec/12-desktop.md)。
 
 安裝程式沒有數位簽章，Windows SmartScreen 會顯示警告；按「其他資訊」再按「仍要執行」。
 
