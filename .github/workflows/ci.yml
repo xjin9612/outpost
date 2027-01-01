@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: shellcheck scripts/install.sh scripts/lib/*.sh scripts/steps/*.sh tests/*.sh lib/open lib/cf
+      - run: shellcheck scripts/install.sh scripts/lib/*.sh scripts/steps/*.sh tests/*.sh lib/open lib/cf lib/shot lib/wcopy lib/wpaste
       - run: tests/test_tools.py
 
   windows:

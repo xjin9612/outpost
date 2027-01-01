@@ -32,11 +32,17 @@ windows_dir() {
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $1" < /dev/null 2>/dev/null | tr -d '\r')
     [[ -n $path ]] && wslpath -u "$path"
 }
+# link_windows <連結> <PowerShell 運算式> [create]：create 時先建立不存在的資料夾，上層必須存在
 link_windows() {
     local link=$1 target
-    if exists "$link"; then
+    if [[ -L $link && ! -e $link ]]; then
+        keep "$link：它連到不存在的 $(readlink "$link")。Windows 的資料夾搬走時，執行 rm $link，再執行 outpost update --only shell"
+    elif exists "$link"; then
         skip "$link"
-    elif target=$(windows_dir "$2") && [[ -d $target ]]; then
+    elif target=$(windows_dir "$2") && [[ -e $target && ! -d $target ]]; then
+        log "$target 不是資料夾，跳過 $link"
+    elif [[ -n $target && ( -d $target || ${3:-} == create && -d $(dirname "$target") ) ]]; then
+        [[ -d $target ]] || run mkdir "$target"
         log "連結 $link 到 $target"
         run ln -s "$target" "$link"
     else
@@ -48,8 +54,11 @@ if ! "$ROOT/lib/outpost_common.py" windows-links; then
 elif command -v powershell.exe > /dev/null; then
     link_windows "$HOME/win" "[Environment]::GetFolderPath('UserProfile')"
     link_windows "$HOME/Downloads" "(New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path"
+    # 搬移過才有這個登錄值。沒有搬移時，Windows 第一次截圖才建立預設的資料夾
+    link_windows "$HOME/Screenshots" "\$path = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').'{B7BEDE81-DF94-4682-A7D8-57A52620B86F}'
+        if (!\$path) { \$path = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots' }; \$path" create
 else
-    skip '找不到 powershell.exe，不建立 ~/win 與 ~/Downloads'
+    skip '找不到 powershell.exe，不建立 ~/win、~/Downloads 與 ~/Screenshots'
 fi
 
 if exists "$HOME/.config/starship.toml"; then

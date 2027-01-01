@@ -1587,6 +1587,94 @@ class TokenTest(unittest.TestCase):
             self.assertEqual(tg_bot.TOKEN_RE.search(f"Use this token:\n{token}\nKeep it")[1], token)
 
 
+class ClipboardTest(Home):
+    """以假的 powershell.exe 與 wslpath 執行，不碰剪貼簿"""
+
+    FAKE = """#!/usr/bin/python3
+import base64, os, re, sys
+open(os.environ["LOG"], "wb").write(sys.stdin.buffer.read())
+code = int(os.environ.get("CODE", "0"))
+saved = re.search(r"FromBase64String\\('([^']+)'", sys.argv[-1])
+if saved and not code: open(base64.b64decode(saved[1]).decode("utf-16-le").replace("\\\\", "/"), "x").close()
+sys.stdout.write(os.environ.get("CLIPBOARD", "")); sys.exit(code)
+"""
+
+    def setUp(self):
+        super().setUp()
+        for name, text in (("powershell.exe", self.FAKE), ("wslpath", "#!/bin/sh\necho \"$2\"\n"),
+                           # uutils 0.8.0 的 date 忽略 %3N 的位數
+                           ("date", "#!/bin/sh\nexec /usr/bin/date \"$(echo \"$1\" | sed 's/%3N/%N/')\"\n")):
+            (self.root / name).write_text(text)
+            (self.root / name).chmod(0o755)
+        self.log = self.root / "log"
+
+    def call(self, name: str, *args: str, text: str = "", path: str | None = None, **env: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, "PATH": path or f"{self.root}:{os.environ['PATH']}", "LOG": str(self.log), **env}
+        return subprocess.run([str(LIB / name), *args], input=text.encode(), capture_output=True, env=env)
+
+    def test_shot_saves_and_prints_the_path(self):
+        # PowerShell 把彎引號也當成引號
+        target = self.root / "it's O’Brien 圖片"
+        target.mkdir()
+        (self.home / "Screenshots").symlink_to(target)
+        r = self.call("shot")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path = Path(r.stdout.decode().removesuffix("\n"))
+        self.assertEqual((path.parent, [p.name for p in target.iterdir()]), (self.home / "Screenshots", [path.name]))
+        self.assertRegex(path.name, r"^shot-\d{8}-\d{6}-\d{3}\.png$")
+        # 連續執行時不互相覆寫，也不受語系影響
+        self.assertEqual(self.call("shot", LC_ALL="C").returncode, 0)
+        self.assertEqual(len(list(target.iterdir())), 2)
+
+    def test_shot_explains_a_dead_link(self):
+        (self.home / "Screenshots").symlink_to("/none/gone")
+        for args in ((), ("--last",)):
+            with self.subTest(args):
+                r = self.call("shot", *args)
+                self.assertEqual((r.returncode, r.stdout), (1, b""))
+                self.assertIn("/none/gone", r.stderr.decode())
+                self.assertIn("outpost update --only shell", r.stderr.decode())
+        self.assertEqual(self.call("shot", "--unknown").returncode, 2)
+
+    def test_shot_explains_failures(self):
+        for code, message in (("3", "沒有圖片"), ("1", "存檔失敗")):
+            with self.subTest(code):
+                r = self.call("shot", CODE=code)
+                self.assertEqual((r.returncode, r.stdout), (1, b""))
+                self.assertIn(message, r.stderr.decode())
+        self.assertEqual(self.call("shot", "--unknown").returncode, 2)
+
+    def test_last_shot_is_the_newest_image(self):
+        self.assertEqual(self.call("shot", "--last").returncode, 1)
+        folder = self.home / "Screenshots"
+        folder.mkdir()
+        self.assertEqual(self.call("shot", "--last").returncode, 1)
+        for age, name in enumerate(("notes.txt", "新 圖.PNG", "old.png")):
+            (folder / name).touch()
+            os.utime(folder / name, (1000 - age, 1000 - age))
+        self.assertEqual(self.call("shot", "--last").stdout.decode(), f"{folder}/新 圖.PNG\n")
+
+    def test_text_is_copied_unchanged(self):
+        text = "中文 'a' $b\n\n"
+        self.assertEqual(self.call("wcopy", text=text).returncode, 0)
+        self.assertEqual(self.log.read_text(), text)
+        self.assertEqual(self.call("wcopy", "a  b", "c", text="ignored").returncode, 0)
+        self.assertEqual(self.log.read_text(), "a  b c")
+        r = self.call("wcopy", CODE="3")
+        self.assertEqual((r.returncode, "沒有要複製的內容" in r.stderr.decode()), (1, True))
+
+    def test_paste_converts_newlines(self):
+        r = self.call("wpaste", CLIPBOARD="中文\r\n第二行\r\n")
+        self.assertEqual((r.returncode, r.stdout.decode()), (0, "中文\n第二行\n"))
+        self.assertEqual(self.call("wpaste", CODE="1").returncode, 1)
+
+    def test_reports_missing_windows(self):
+        for name in ("shot", "wcopy", "wpaste"):
+            with self.subTest(name):
+                r = self.call(name, path="/usr/bin:/bin")
+                self.assertEqual((r.returncode, "找不到 powershell.exe" in r.stderr.decode()), (1, True))
+
+
 class ShellTest(Home):
     BEGIN, END = "# >>> outpost >>>", "# <<< outpost <<<"
 
@@ -1650,6 +1738,60 @@ class ShellTest(Home):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.root / "file").read_text(), "mine")
         self.assertEqual([os.readlink(self.root / n) for n in ("link", "new")], ["/elsewhere", "/target"])
+
+    def test_windows_folder_is_created_only_when_asked(self):
+        text = (LIB.parent / "scripts/steps/shell.sh").read_text()
+        function = text[text.index("link_windows() {"):].partition("\n}\n")[0] + "\n}\n"
+        (self.root / "Pictures").mkdir()
+        stub = function + 'windows_dir() { echo "$PWD/$1"; }; '
+        for dry_run, target, create, linked in ((0, "Pictures/Shots", "", False), (1, "Pictures/Shots", "create", False),
+                                                (0, "none/Shots", "create", False), (0, "Pictures/Shots", "create", True)):
+            with self.subTest(dry_run=dry_run, target=target, create=create):
+                r = self.sh(f"{stub} DRY_RUN={dry_run}; link_windows link {target} {create}")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(((self.root / "link").is_symlink(), (self.root / target).is_dir()), (linked, linked))
+        self.assertEqual(os.readlink(self.root / "link"), str(self.root / "Pictures/Shots"))
+
+    def test_windows_links_report_what_cannot_be_linked(self):
+        """執行 shell.sh 建立連結的那一段，powershell.exe 依查詢的內容回答"""
+        text = (LIB.parent / "scripts/steps/shell.sh").read_text()
+        block = text[text.index("# windows_dir <"):text.index('if exists "$HOME/.config/starship.toml"')]
+        (self.root / "powershell.exe").write_text("""#!/bin/sh
+[ -z "$QUIET" ] || exit 1
+case "$*" in *UserProfile*) echo "$WIN" ;; *shell:Downloads*) echo "$WIN/Downloads" ;;
+*B7BEDE81-DF94-4682-A7D8-57A52620B86F*MyPictures*) echo "$WIN/Pictures/Screenshots" ;; esac
+""")
+        (self.root / "wslpath").write_text('#!/bin/sh\necho "$2"\n')
+        for name in ("powershell.exe", "wslpath"):
+            (self.root / name).chmod(0o755)
+        windows = self.root / "user"
+        (windows / "Pictures").mkdir(parents=True)
+        (windows / "Downloads").mkdir()
+        shots = windows / "Pictures/Screenshots"
+
+        def run():
+            with mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", WIN=str(windows)):
+                r = self.sh(block)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+
+        with mock.patch.dict(os.environ, QUIET="1"):
+            self.assertEqual(run().count("查不到 Windows 的資料夾"), 3)
+        # 同名的檔案不能當成資料夾，也不能讓整個安裝停止
+        shots.touch()
+        self.assertIn(f"{shots} 不是資料夾", run())
+        self.assertFalse((self.home / "Screenshots").is_symlink())
+        shots.unlink()
+        run()
+        links = {p.name: os.readlink(p) for p in self.home.iterdir() if p.is_symlink()}
+        self.assertEqual(links, {"win": str(windows), "Downloads": f"{windows}/Downloads", "Screenshots": str(shots)})
+        self.assertEqual(run().count("✓"), 3)
+        # 資料夾搬走之後說明怎麼重建，不自行更換連結
+        shots.rmdir()
+        output = run()
+        self.assertEqual(output.count("✓"), 2)
+        self.assertIn(f"rm {self.home}/Screenshots", output)
+        self.assertEqual(os.readlink(self.home / "Screenshots"), str(shots))
 
     def test_has_version_leaves_home_untouched(self):
         tool = self.root / "tool"

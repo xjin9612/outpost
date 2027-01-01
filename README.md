@@ -84,6 +84,8 @@ See [the full list](docs/spec/01-tools.md). Versions of tools that don't come fr
 | `outpost-docker status` | Show the space used by Docker images, volumes and the build cache |
 | `outpost-docker clean` | Remove untagged images, the build cache and anonymous volumes after you confirm. See [Docker cleanup](docs/spec/05-config.md#清理-docker) |
 | `notify <title> [text]` | Show a Windows notification, and also send it to Telegram when you're away from the computer |
+| `shot` | Save the screenshot on the Windows clipboard to a file and print its path, ready to paste into an AI tool in WSL. `shot --last` prints the path of the newest one |
+| `<command> \| wcopy`, `wpaste` | Copy text to the Windows clipboard, and print the text on it |
 | `tg-bot setup outpost` | Set up a Telegram bot (optional) |
 
 - For Python projects, use `uv venv`, `uv add` and `uv run`. uv only uses the Python versions it downloads and never touches the system `python3`. If you already have `/etc/uv/uv.toml`, your settings are kept.
@@ -110,7 +112,7 @@ See [the full list](docs/spec/01-tools.md). Versions of tools that don't come fr
 | Folder | Contents |
 |---|---|
 | `scripts/` | `install.sh` and the installation steps |
-| `lib/` | Commands installed on the system: `outpost`, `notify`, `tg-bot`, `outpost-tmp`, `outpost-docker`, `open`, `cf` |
+| `lib/` | Commands installed on the system: `outpost`, `notify`, `tg-bot`, `outpost-tmp`, `outpost-docker`, `open`, `shot`, `wcopy`, `wpaste`, `cf` |
 | `config/` | Settings files that get installed |
 | `windows/` | Scripts and examples for Windows |
 | `desktop/` | The desktop app |

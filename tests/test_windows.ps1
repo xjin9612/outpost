@@ -174,6 +174,35 @@ try {
         $output = & ([ScriptBlock]::Create($compact)) -Distro test -Yes 6>&1 | Out-String
         Check "壓縮：之後無法寫入=$($script:readonly)" (($output -match 'wsl --shutdown') -eq $script:readonly -and $output -match '完成')
     }
+
+    # 執行 lib 裡真正的 PowerShell 片段，只替換讀寫剪貼簿的指令
+    function Get-Snippet([string]$Name, [string]$Pattern) {
+        $text = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) "lib\$Name"), [Text.Encoding]::UTF8)
+        [regex]::Match($text, $Pattern, 'Singleline').Groups[1].Value
+    }
+    function Invoke-Snippet([string]$Code, [string]$Text) {
+        $utf8 = New-Object Text.UTF8Encoding $true
+        [IO.File]::WriteAllText("$temporary\snippet.ps1", $Code, $utf8)
+        [IO.File]::WriteAllBytes("$temporary\in", [Text.Encoding]::UTF8.GetBytes($Text))
+        $process = Start-Process powershell.exe -ArgumentList "-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File `"$temporary\snippet.ps1`"" `
+            -RedirectStandardInput "$temporary\in" -RedirectStandardOutput "$temporary\out" -NoNewWindow -Wait -PassThru
+        $process.ExitCode
+    }
+    $copy = Get-Snippet wcopy "-Command '(.+?)' \|\| status"
+    $stub = 'function Set-Clipboard($Value) { [IO.File]::WriteAllText("$PSScriptRoot\copied", $Value) }' + "`n"
+    $code = Invoke-Snippet ($stub + $copy) "中文 O’Brien`n第二行`r`n"
+    Check 'wcopy 保留中文並轉換換行' ($code -eq 0 -and [IO.File]::ReadAllText("$temporary\copied") -ceq "中文 O’Brien`r`n第二行`r`n")
+    Check 'wcopy 沒有內容時回傳 3' ((Invoke-Snippet ($stub + $copy) '') -eq 3)
+    $paste = Get-Snippet wpaste "-Command '(.+?)' < /dev/null"
+    $code = Invoke-Snippet ("function Get-Clipboard([switch]`$Raw) { `"中文 O’Brien``r``n`" }`n" + $paste) ''
+    Check 'wpaste 輸出 UTF-8，沒有 BOM' ($code -eq 0 -and [BitConverter]::ToString([IO.File]::ReadAllBytes("$temporary\out")) -eq
+        [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes("中文 O’Brien`r`n")))
+    $shot = Get-Snippet shot '-Command "(.+?)" < /dev/null'
+    $image = "$temporary\it's O’Brien 圖片.png"
+    $shot = $shot.Replace('\$', '$').Replace("'`$target'", "'" + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($image)) + "'")
+    Check 'shot 沒有圖片時回傳 3' ((Invoke-Snippet $shot.Replace('[Windows.Forms.Clipboard]::GetImage()', '$null') '') -eq 3)
+    $code = Invoke-Snippet $shot.Replace('[Windows.Forms.Clipboard]::GetImage()', '(New-Object Drawing.Bitmap 4, 3)') ''
+    Check 'shot 存到含引號的路徑' ($code -eq 0 -and [BitConverter]::ToString([IO.File]::ReadAllBytes($image), 1, 3) -eq '50-4E-47')
 } finally {
     Remove-Item -Recurse -Force $temporary
 }

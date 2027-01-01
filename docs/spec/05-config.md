@@ -7,7 +7,7 @@
 | 設定 | 預設 | 作用 |
 |---|---|---|
 | `dirs.create` | `~/projects`、`~/scripts` | `shell` 步驟建立的目錄，以 `/` 或 `~/` 開頭；不需要時設為 `[]` |
-| `dirs.windows_links` | `true` | 建立 `~/win`、`~/Downloads`，連到 Windows 的家目錄與下載資料夾 |
+| `dirs.windows_links` | `true` | 建立 `~/win`、`~/Downloads`、`~/Screenshots`，連到 Windows 的家目錄、下載與截圖資料夾 |
 | `notify.telegram_profile` | `outpost` | 使用的 Telegram 機器人名稱；想和其他程式共用機器人時改成它的名稱 |
 | `notify.idle_minutes` | `5` | 閒置幾分鐘視為離開，要大於 0 |
 | `monitor.tmp.max_percent` | `50` | `/tmp` 佔可用空間的百分比門檻，大於 0、最多 100 |

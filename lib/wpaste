@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# 印出 Windows 剪貼簿的文字，換行轉成 LF；剪貼簿沒有文字時不印出
+set -euo pipefail
+
+command -v powershell.exe > /dev/null || { echo 'wpaste：找不到 powershell.exe，需要在 WSL 執行' >&2; exit 1; }
+# shellcheck disable=SC2016 # 由 PowerShell 展開
+powershell.exe -NoProfile -NonInteractive -Command '
+    $ErrorActionPreference = "Stop"
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    [Console]::Out.Write((Get-Clipboard -Raw))' < /dev/null | sed 's/\r$//'

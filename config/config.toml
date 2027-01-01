@@ -3,7 +3,7 @@
 
 [dirs]
 # create = ["~/projects", "~/scripts"]
-# 建立 ~/win 與 ~/Downloads，連到 Windows 的家目錄與下載資料夾
+# 建立 ~/win、~/Downloads 與 ~/Screenshots，連到 Windows 的家目錄、下載與截圖資料夾
 # windows_links = true
 
 [notify]

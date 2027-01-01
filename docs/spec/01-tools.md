@@ -92,6 +92,8 @@ Ubuntu 為避免撞名，改了兩個指令的名稱。`install.sh` 在 `/usr/lo
 | `cf` | Cloudflare 官方 CLI；固定用預設 Node 執行，不受專案的 Node 版本影響 | npm |
 | Maven | Java 建置工具 | SDKMAN |
 | `open` | 用 Windows 開啟檔案或網址（`explorer.exe` 包裝）；另建 `xdg-open` 連結並設定 `BROWSER=open`，`gh auth login` 等指令才能自動開瀏覽器 | outpost 自帶 |
+| `shot` | 把 Windows 剪貼簿的圖片存到 `~/Screenshots`，印出路徑；`shot --last` 印出裡面最新的圖片。讓 WSL 裡的工具讀取 Windows 的截圖 | outpost 自帶 |
+| `wcopy`、`wpaste` | 複製文字到 Windows 剪貼簿，以及印出剪貼簿的文字；換行自動轉換 | outpost 自帶 |
 
 版本採用規則見 [02-install-script.md](02-install-script.md#版本)。
 
