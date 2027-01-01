@@ -247,12 +247,18 @@ curio-terminal{display:block;max-width:none;flex:1;min-height:120px;--deep:var(-
 .columns .line{justify-content:space-between}
 .asks{border-right:1px solid var(--line);padding-bottom:8px}
 .asks h2,.result h2{margin:0}
-.asks curio-segment{margin-top:16px;width:100%}
+.uses{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin-top:16px}
+.use{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid var(--border);border-radius:var(--radius);font-size:13px;cursor:pointer}
+.use>span:first-child{display:flex;align-items:center;gap:8px;font-size:14px}
+.use input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--pine)}
+.use b{font-weight:600}
+.use small{color:var(--muted)}
+.use:has(:checked){border-color:var(--pine);background:var(--select)}
+.use:has(:focus-visible){outline:2px solid var(--pine);outline-offset:2px}
+.use :focus-visible{outline:none}
+.only{margin-top:12px;font-size:14px}
 #allocation{margin:16px 0}
-#allocation p{font-size:13px;white-space:nowrap}
-#allocation b{margin-left:8px;font:600 16px var(--mono);color:var(--ink)}
-#allocation small{margin-left:8px}
-#allocation .meter{margin-top:8px;height:12px}
+#allocation .meter{height:12px}
 .option{border-top:1px solid var(--line)}
 .option label{display:flex;align-items:center;gap:16px;padding:12px 0;cursor:pointer}
 .option label>span{flex:1;min-width:0;display:grid;gap:4px}
@@ -352,7 +358,9 @@ main:has(.wslconfig)~.message{bottom:112px}
   .wslconfig .scroller{padding-block:16px}
   .wslconfig .scroller h2{margin:0}
   .wslconfig .asks{padding-bottom:0}
-  .asks curio-segment{margin-top:8px}
+  .uses{margin-top:8px}
+  .use{padding:8px}
+  .use>span:first-child{gap:4px}
   #allocation{margin:8px 0 12px}
   .option label{padding:8px 0}
   .option label>span{gap:0}

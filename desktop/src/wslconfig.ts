@@ -63,6 +63,15 @@ export interface Change {
   to: string | null;
 }
 
+/** 結果相同的用法合併成一個選擇 */
+export interface Choice {
+  uses: Use[];
+  /** WSL 的記憶體上限（GB） */
+  limit: number;
+  /** 留給 Windows 的邏輯處理器；這一頁沒有限制時是 0 */
+  spare: number;
+}
+
 export interface Built {
   /** 沒有任何內容時是空字串 */
   text: string;
@@ -327,4 +336,20 @@ export function build(setup: WslSetup, answers: Answers): Built {
     text, lines, risks: findRisks(result), changes: compare(before, result), suggested, kept: settings.length - suggested,
     same: setup.existing !== null && text === existing,
   };
+}
+
+export function choices(setup: WslSetup, answers: Answers): Choice[] {
+  const entries = parse(clean(setup.existing ?? ''));
+  const found = new Map<string, Choice>();
+  for (const use of USES) {
+    const { text } = build(setup, { ...answers, use });
+    const same = found.get(text);
+    if (same) {
+      same.uses.push(use);
+      continue;
+    }
+    const { processors } = decide(setup, { ...answers, use }, entries);
+    found.set(text, { uses: [use], limit: suggestMemory(setup.memory, use) ?? setup.memory / 2, spare: processors ? SPARE : 0 });
+  }
+  return [...found.values()];
 }
