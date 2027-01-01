@@ -711,18 +711,56 @@ class DesktopTest(unittest.TestCase):
         expect(page.locator("main")).to_contain_text("v1.10.0")
         expect(page.locator('[data-action="startUpdate"]')).to_have_count(0)
 
+    def test_settings_button_shows_that_a_new_version_exists(self):
+        for installer, marked in ((None, False), ("v1.0.0", False), ("v1.1.0", True)):
+            with self.subTest(installer):
+                page = self.open(installer=installer)
+                page.wait_for_function("window.calls.some(c => c[0] === 'installer')")
+                expect(page.locator(".prefs.new")).to_have_count(int(marked))
+                expect(page.get_by_role("button", name=re.compile("^設定"))).to_have_accessible_name("設定：有新版 v1.1.0" if marked else "設定")
+        # 換到其他頁時還在
+        self.click(page, "create")
+        expect(page.locator(".prefs.new")).to_have_count(1)
+        # 之後又有更新的版本
+        page.evaluate("window.replies.installer = 'v1.2.0'")
+        self.click(page, "home")
+        expect(page.locator(".prefs")).to_have_attribute("title", "設定：有新版 v1.2.0")
+
     def test_settings_follow_late_version_check(self):
-        page = self.open()
+        page = self.open(installer=None)
         page.evaluate("""() => { const real = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (c, a) =>
             c === 'installer' ? new Promise(done => { window.answer = done }) : real(c, a) }""")
         self.click(page, "settings")
         page.wait_for_function("!!window.answer")
         button = page.locator(".about curio-button")
         button.locator("button").click()
+        page.evaluate("async () => { window.answer(null); window.answer = null; await new Promise(r => setTimeout(r)) }")
+        expect(button.locator("button")).to_be_focused()
+        self.click(page, "return")
+        self.click(page, "settings")
+        page.wait_for_function("!!window.answer")
+        button.locator("button").focus()
         page.evaluate("window.answer('v1.1.0')")
         expect(button).to_have_attribute("label", "下載新版")
+        expect(button.locator("button")).to_be_focused()
         button.locator("button").click()
         self.assertEqual(self.calls(page, "open_web"), [{"version": None}, {"version": "v1.1.0"}])
+
+    def test_new_version_returns_after_a_failed_check(self):
+        page = self.open()
+        expect(page.locator(".prefs.new")).to_have_count(1)
+        page.evaluate("""() => { const real = window.__TAURI_INTERNALS__.invoke; window.answers = []; window.__TAURI_INTERNALS__.invoke = (c, a) =>
+            c === 'installer' ? new Promise(done => window.answers.push(done)) : real(c, a) }""")
+        # 兩次檢查同時進行，第一次查不到
+        self.click(page, "create")
+        self.click(page, "home")
+        self.click(page, "settings")
+        page.wait_for_function("window.answers.length === 2")
+        button = page.locator(".about curio-button")
+        page.evaluate("window.answers[0](null)")
+        expect(button).to_have_attribute("label", "開啟專案網頁")
+        page.evaluate("window.answers[1]('v1.1.0')")
+        expect(button).to_have_attribute("label", "下載新版")
 
     def test_settings_without_web_page(self):
         page = self.open(about={"version": "v1.0.0", "web": False})

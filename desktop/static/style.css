@@ -40,6 +40,9 @@ main{padding:24px 0;display:flex;flex-direction:column;height:100dvh;min-height:
 .heading{min-height:44px;gap:8px}
 .heading h1{margin-right:8px}
 .heading curio-button+h1{margin-left:4px}
+.prefs{position:relative}
+.prefs.new::after,.about small::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--curio-danger)}
+.prefs.new::after{position:absolute;top:6px;right:6px;pointer-events:none}
 .heading .context,.heading .stepOf{margin-right:8px}
 .context{max-width:48%;font:600 14px var(--mono);gap:8px;color:var(--muted)}
 .context bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -115,7 +118,7 @@ curio-field{vertical-align:top}
 #dialog .note{margin:0 0 20px}
 .about>div,.entry>div{display:flex;align-items:center;gap:12px}
 .about curio-button,.entry curio-button{margin-left:auto}
-.about small{color:var(--pine)}
+.about small{display:flex;align-items:center;gap:6px;color:var(--pine)}
 .file{display:flex;align-items:start;gap:8px}
 .file curio-button{margin-top:28px}
 .settings{max-width:640px;margin:auto;height:100%}

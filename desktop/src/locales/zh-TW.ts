@@ -9,6 +9,7 @@ export const zhTW = {
   dark: '深色',
   light: '淺色',
   settings: '設定',
+  settingsNew: '設定：有新版 {v}',
   back: '返回',
   home: '開發環境',
   toHome: '回到首頁',

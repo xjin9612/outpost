@@ -11,6 +11,7 @@ export const en: Record<Key, string> = {
   dark: 'Dark',
   light: 'Light',
   settings: 'Settings',
+  settingsNew: 'Settings: {v} is available',
   back: 'Back',
   home: 'Environments',
   toHome: 'Back to home',
