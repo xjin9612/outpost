@@ -175,6 +175,7 @@ curio-tags{margin-top:16px}
 .timeline small{margin-left:auto;flex:none;font-size:13px}
 .timeline .done{color:var(--ink)}
 .timeline .done i{background:none;color:var(--pine);border-color:transparent}
+.timeline .skipped,.timeline .skipped i{color:var(--amber);border-color:transparent}
 .timeline .working,.timeline .failed{background:var(--select);color:var(--ink);font-weight:600}
 .timeline .working i{border:4px solid var(--pine)}
 .timeline .working small,.timeline .failed small{color:inherit}

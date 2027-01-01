@@ -223,6 +223,7 @@ export const en: Record<Key, string> = {
   faultIncomplete: 'These tools are incomplete: {detail}. Retry to install what is missing.',
   kept: 'Finished steps are kept.',
   warningTitle: 'These did not finish',
+  skip_docker: 'Docker was not installed because another WSL is running a Docker service. Stop that service, then choose Finish in Environment details.',
   warn_archive: 'The backup was not restored. Try again in Backup and restore.',
   warn_partial: 'Some items in the backup were not restored. The reasons are in the log.',
   warn_ssh: 'SSH keys were not copied. Run outpost import-ssh in the terminal.',

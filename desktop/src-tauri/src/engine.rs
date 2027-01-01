@@ -81,6 +81,8 @@ pub struct Job {
     pub error: Option<String>,
     /// 沒有完成的選填項目
     pub warnings: Vec<String>,
+    /// 執行過但沒有安裝的步驟，例如另一個 WSL 已有 Docker 服務；完成檢查之後才有內容
+    pub skipped: Vec<String>,
     /// 匯出檔已經還原，包括只還原一部分；繼續時不再還原
     pub restored: bool,
     /// WSL 已經建立，停止後會保留
@@ -157,6 +159,11 @@ fn establish(
     }
     let distro = created?;
     if distro.wsl2 { Ok(()) } else { convert(&distro) }
+}
+
+/// outpost status 的結果中，狀態是 state 的步驟
+fn in_state(status: &Value, steps: &[String], state: &str) -> Vec<String> {
+    steps.iter().filter(|s| status["steps"][s.as_str()]["state"] == state).cloned().collect()
 }
 
 /// 缺少的步驟補裝一次，仍然缺少才算失敗
@@ -410,6 +417,7 @@ impl Engine {
             finished: None,
             error: None,
             warnings: previous.warnings,
+            skipped: Vec::new(),
             restored: previous.restored,
             created: false,
             log: log.id.clone(),
@@ -661,9 +669,15 @@ impl Engine {
                 self.check(log, wsl::wsl(&["--terminate", &request.name]), &[])?;
             }
             let status = self.query(&request.name, &["status"])?;
-            let missing: Vec<_> = steps.iter().filter(|s| status["steps"][s.as_str()]["state"] == "missing").cloned().collect();
+            let missing = in_state(&status, &steps, "missing");
+            let left_out = in_state(&status, &steps, "skipped");
+            self.change(|job| job.skipped.clone_from(&left_out));
             if missing.is_empty() {
-                self.write(log, "✓ All selected tools are complete");
+                if left_out.is_empty() {
+                    self.write(log, "✓ All selected tools are complete");
+                } else {
+                    self.write(log, &format!("WARN   Not installed: {}", left_out.join(", ")));
+                }
                 let distro = wsl::find(&request.name).ok_or_else(|| Fault::new("gone", ""))?;
                 let version = status["version"].as_str().map(str::to_owned);
                 self.store.update(&distro.guid, |r| r.version = version)?;
@@ -980,6 +994,17 @@ mod tests {
         assert!(unconverted(record("create", "setup")));
         assert!(!unconverted(record("create", "user")) && !unconverted(record("update", "setup")));
         assert!(!unconverted(Some(Record::default())) && !unconverted(None));
+    }
+
+    #[test]
+    fn steps_are_grouped_by_reported_state() {
+        let status =
+            json!({ "steps": { "git": { "state": "complete" }, "node": { "state": "missing" }, "docker": { "state": "skipped" } } });
+        // setup 不是 install.sh 的步驟，status 沒有它
+        let steps = ["setup", "git", "node", "docker"].map(str::to_owned);
+        assert_eq!(in_state(&status, &steps, "missing"), ["node"]);
+        assert_eq!(in_state(&status, &steps, "skipped"), ["docker"]);
+        assert!(in_state(&status, &steps[..3], "skipped").is_empty());
     }
 
     #[test]
