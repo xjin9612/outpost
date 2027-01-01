@@ -221,6 +221,7 @@ export const zhTW = {
   faultIncomplete: '這些工具沒有裝完整：{detail}。重試會補裝缺少的部分。',
   kept: '已完成的步驟會保留。',
   warningTitle: '以下項目沒有完成',
+  skip_docker: 'Docker 沒有安裝，因為另一個 WSL 正在執行 Docker 服務。停用它之後，到「環境詳細資料」按「補齊」。',
   warn_archive: '匯出檔沒有還原。可以到「備份與還原」再試一次。',
   warn_partial: '匯出檔有部分項目沒有還原，原因在日誌裡。',
   warn_ssh: 'SSH 金鑰沒有複製。可以在終端機執行 outpost import-ssh。',

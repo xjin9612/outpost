@@ -40,6 +40,8 @@ export interface Job {
   finished: number | null;
   error: string | null;
   warnings: string[];
+  /** 執行過但沒有安裝的步驟，完成檢查之後才有內容 */
+  skipped: string[];
   /** WSL 已經建立，停止後會保留 */
   created: boolean;
   log: string;

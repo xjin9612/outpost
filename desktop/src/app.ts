@@ -223,8 +223,9 @@ function fileField(id: string, what: 'file' | 'folder' | 'save', options: Parame
 
 function timeline(active: Job): string {
   return active.steps.map((step, i) => {
-    const state = i < active.index || active.state === 'done' ? 'done' : i === active.index ? active.state : 'pending';
-    const mark = state === 'done' ? icon('check') : state === 'failed' ? icon('close') : '';
+    const passed = i < active.index || active.state === 'done';
+    const state = passed ? (active.skipped.includes(step) ? 'skipped' : 'done') : i === active.index ? active.state : 'pending';
+    const mark = { done: icon('check'), skipped: icon('warn'), failed: icon('close') }[state as string] ?? '';
     return `<li class="${state}" ${i === active.index ? 'aria-current="step"' : ''}><i>${mark}</i><span>${esc(name(step))}</span><small>${t(state)}</small></li>`;
   }).join('');
 }
@@ -265,7 +266,8 @@ function elapsed(active: Job): string {
 function headline(active: Job): string {
   const { state } = active;
   const symbol = state === 'done' ? 'circle' : state === 'failed' ? 'warn' : 'package';
-  const items = [...new Set(active.warnings)].map(w => `<p>${esc(name(`warn_${w}`))}</p>`).join('');
+  const notes = [...active.skipped.map(step => `skip_${step}`), ...new Set(active.warnings.map(w => `warn_${w}`))];
+  const items = notes.map(key => `<p>${esc(name(key))}</p>`).join('');
   const warnings = items && `<div class="problem"><p>${t('warningTitle')}</p>${items}</div>`;
   const detail = state === 'failed' ? problem(active.error ?? '') : state === 'done' ? `<p>${esc(t('ready', { name: active.name }))}</p>${warnings}`
     : downloaded === null ? '' : `<p id="downloaded">${downloadSize()}</p>`;
@@ -283,7 +285,7 @@ function jobActions(active: Job): string {
     const next = code === 'changed' ? primary('reconfirm', 'reconfirm', 'update') : primary('retry', 'retry', 'refresh');
     return btn('leave', 'later') + btn('showLog', 'showLog', { icon: 'log' }) + next;
   }
-  return btn('leave', 'toHome', { icon: 'home' }) + (active.warnings.length ? btn('showLog', 'showLog', { icon: 'log' }) : '')
+  return btn('leave', 'toHome', { icon: 'home' }) + (active.warnings.length || active.skipped.length ? btn('showLog', 'showLog', { icon: 'log' }) : '')
     + primary('terminal', 'terminal', 'terminal');
 }
 

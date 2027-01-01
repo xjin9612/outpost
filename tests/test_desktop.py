@@ -45,7 +45,7 @@ def environment(name="outpost", **values):
 def job(**values):
     steps = ["setup", "user", "download", *TOOLS, "restart"]
     return {"kind": "create", "name": "dev", "steps": steps, "index": 0, "state": "working", "started": 0, "finished": None,
-            "error": None, "warnings": [], "created": False, "log": "1-create-dev.log", **values}
+            "error": None, "warnings": [], "skipped": [], "created": False, "log": "1-create-dev.log", **values}
 
 
 STATUS = {
@@ -339,6 +339,17 @@ class DesktopTest(unittest.TestCase):
         expect(page.get_by_role("progressbar")).to_have_count(0)
         self.click(page, "leave")
         expect(page.locator("h1")).to_have_text("開發環境")
+
+    def test_skipped_step_is_not_shown_as_done(self):
+        page = self.start()
+        docker = page.locator(".timeline li", has_text="Docker")
+        self.send(page, index=15)
+        expect(docker).to_contain_text("完成")
+        self.send(page, index=15, state="done", skipped=["docker"], finished=5000)
+        expect(docker).to_contain_text("略過")
+        expect(page.locator(".timeline .done")).to_have_count(15)
+        expect(page.locator("#headline")).to_contain_text("另一個 WSL 正在執行 Docker 服務")
+        expect(page.locator('#jobActions [data-action="showLog"]')).to_be_visible()
 
     def test_ubuntu_download_is_visible(self):
         page = self.start()
