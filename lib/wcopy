@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# 把文字複製到 Windows 剪貼簿：wcopy <文字>，或 <指令> | wcopy
+set -euo pipefail
+
+command -v powershell.exe > /dev/null || { echo 'wcopy：找不到 powershell.exe，需要在 WSL 執行' >&2; exit 1; }
+if (( $# )); then exec < <(printf '%s' "$*"); fi
+status=0
+# 不用 clip.exe：它會讓中文變成亂碼，或在開頭多出 BOM
+# shellcheck disable=SC2016 # 由 PowerShell 展開
+powershell.exe -NoProfile -NonInteractive -Command '
+    $ErrorActionPreference = "Stop"
+    $bytes = New-Object IO.MemoryStream
+    [Console]::OpenStandardInput().CopyTo($bytes)
+    $text = [Text.Encoding]::UTF8.GetString($bytes.ToArray()) -replace "`r?`n", "`r`n"
+    if (!$text) { exit 3 }
+    Set-Clipboard -Value $text' || status=$?
+case $status in
+    0) ;;
+    3) echo 'wcopy：沒有要複製的內容' >&2; exit 1 ;;
+    *) echo "wcopy：複製失敗（powershell.exe 回傳 $status）" >&2; exit 1 ;;
+esac

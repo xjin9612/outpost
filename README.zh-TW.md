@@ -84,6 +84,8 @@
 | `outpost-docker status` | 查看 Docker 的 image、volume 與建置快取占用 |
 | `outpost-docker clean` | 清理沒有標籤的 image、建置快取與匿名 volume，確認後刪除；見 [清理 Docker](docs/spec/05-config.md#清理-docker) |
 | `notify <標題> [內容]` | 跳 Windows 通知；離開電腦時另外發 Telegram |
+| `shot` | 把 Windows 剪貼簿的截圖存成檔案並印出路徑，可以貼給 WSL 裡的 AI 工具；`shot --last` 印出最新一張的路徑 |
+| `<指令> \| wcopy`、`wpaste` | 複製文字到 Windows 剪貼簿，以及印出剪貼簿的文字 |
 | `tg-bot setup outpost` | 設定 Telegram 機器人（選用） |
 
 - Python 專案用 `uv venv`、`uv add`、`uv run`。uv 只用自己下載的 Python，不碰系統的 `python3`；已有 `/etc/uv/uv.toml` 時沿用原本的設定。
@@ -110,7 +112,7 @@
 | 目錄 | 內容 |
 |---|---|
 | `scripts/` | `install.sh` 與各安裝步驟 |
-| `lib/` | 安裝到系統的指令：`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker`、`open`、`cf` |
+| `lib/` | 安裝到系統的指令：`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker`、`open`、`shot`、`wcopy`、`wpaste`、`cf` |
 | `config/` | 安裝的設定檔 |
 | `windows/` | 在 Windows 執行的腳本與範例 |
 | `desktop/` | 桌面版 |

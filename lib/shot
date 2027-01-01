@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# 把 Windows 剪貼簿的圖片存成 PNG，印出路徑，方便貼給 WSL 裡的工具
+#   shot          存到 ~/Screenshots
+#   shot --last   不存檔，印出 ~/Screenshots 裡最新的圖片
+set -euo pipefail
+
+dir=$HOME/Screenshots
+die() { echo "shot：$*" >&2; exit 1; }
+
+case ${1:-} in
+    ''|--last) ;;
+    *) echo '用法：shot [--last]' >&2; exit 2 ;;
+esac
+if [[ -L $dir && ! -e $dir ]]; then
+    die "$dir 連到不存在的 $(readlink "$dir")。執行 rm $dir，再執行 outpost update --only shell 重建連結"
+fi
+if [[ ${1:-} == --last ]]; then
+    latest=$(find "$dir/" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) \
+        -printf '%T@\t%p\n' 2> /dev/null | sort -rn | sed -n 1p | cut -f2-) || true
+    [[ -n $latest ]] || die "$dir 裡沒有圖片"
+    echo "$latest"
+    exit 0
+fi
+
+command -v powershell.exe > /dev/null || die '找不到 powershell.exe，需要在 WSL 執行'
+mkdir -p "$dir"
+# Ubuntu 26.04 初版的 date 忽略 %3N 的位數，所以自行截取到毫秒
+stamp=$(date +%Y%m%d-%H%M%S-%N)
+name=shot-${stamp:0:19}.png
+target=$(wslpath -w "$(readlink -f "$dir")")\\$name
+# 路徑可能含有引號，PowerShell 把 ’ 這類彎引號也當成引號，所以用 Base64 傳
+target=$(printf '%s' "$target" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+status=0
+powershell.exe -NoProfile -NonInteractive -STA -Command "
+    \$ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    \$image = [Windows.Forms.Clipboard]::GetImage()
+    if (!\$image) { exit 3 }
+    \$path = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$target'))
+    \$image.Save(\$path, [Drawing.Imaging.ImageFormat]::Png)" < /dev/null || status=$?
+case $status in
+    0) echo "$dir/$name" ;;
+    3) die '剪貼簿裡沒有圖片' ;;
+    *) die "存檔失敗（powershell.exe 回傳 $status）" ;;
+esac

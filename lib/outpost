@@ -112,7 +112,7 @@ TOOL_STEPS = {
 
 # 安裝到系統的檔案屬於哪個步驟，以路徑開頭對照
 FILE_STEPS = {
-    "lib/open": "cli", "lib/cf": "node", "lib/outpost-docker": "docker", "lib/": "monitor",
+    "lib/open": "cli", "lib/shot": "cli", "lib/wcopy": "cli", "lib/wpaste": "cli", "lib/cf": "node", "lib/outpost-docker": "docker", "lib/": "monitor",
     "config/systemd/": "monitor", "config/uv.toml": "python", "config/": "shell",
 }
 

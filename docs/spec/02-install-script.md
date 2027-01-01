@@ -9,7 +9,7 @@
 | apt 套件、`gh`（.deb） | 系統 |
 | `fnm`、`uv`、`yq`、`rclone`、`starship` 單一執行檔 | `/usr/local/bin` |
 | `bat`、`fd` 連結 | `/usr/local/bin` |
-| `open`、`cf` 啟動指令、`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | `/usr/local/lib/outpost`，在 `/usr/local/bin` 建立連結 |
+| `open`、`shot`、`wcopy`、`wpaste`、`cf` 啟動指令、`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | `/usr/local/lib/outpost`，在 `/usr/local/bin` 建立連結 |
 | systemd 使用者單元 | `/usr/local/lib/systemd/user` |
 | `outpost update` 取得的原始碼 | `~/.local/share/outpost` |
 | Node.js | `~/.local/share/fnm` |
@@ -26,7 +26,7 @@
 | `/etc/gitconfig` | 只加入沒有設定過的項目 |
 | `/etc/wsl.conf` | `systemd` 一律設為 `true`；已有 `initTimeout` 時保留。它是軟連結而目標不存在時停止，不修改檔案 |
 | `~/.bashrc` | 只替換 `# >>> outpost >>>` 到 `# <<< outpost <<<` 之間的內容；兩個標記不成對時停止，不修改檔案 |
-| `/usr/local/bin` 的 `open`、`xdg-open`、`bat`、`fd`、`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | 不是 outpost 建立的就保留 |
+| `/usr/local/bin` 的 `open`、`xdg-open`、`shot`、`wcopy`、`wpaste`、`bat`、`fd`、`outpost`、`notify`、`tg-bot`、`outpost-tmp`、`outpost-docker` | 不是 outpost 建立的就保留 |
 | `cf` | PATH 已有其他 `cf`（例如 Cloud Foundry CLI）時，不建立 Cloudflare 的 `cf` 指令 |
 | `gh` | 比 `versions.env` 指定的版本新時保留 |
 | Node.js、Java、Maven 的預設版本 | 使用者改過就保留。outpost 設定的版本記在 `~/.local/state/outpost/defaults/`，用來分辨是誰設的 |
@@ -38,7 +38,7 @@
 | 步驟 | 內容 |
 |---|---|
 | `base` | 系統基礎、網路、壓縮、編譯、語系、`/etc/wsl.conf` |
-| `cli` | 命令列工具、指令名稱連結、`open` |
+| `cli` | 命令列工具、指令名稱連結、`open`、`shot`、`wcopy`、`wpaste` |
 | `git` | gh、git-lfs、lazygit、delta、`/etc/gitconfig` |
 | `python` | python3、uv、`/etc/uv/uv.toml` |
 | `node` | fnm、Node.js、yarn、cf |

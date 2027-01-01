@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Commands
+- `shot` saves the screenshot on the Windows clipboard to `~/Screenshots` and prints its path. `~/Screenshots` links to the Windows screenshots folder
+- `wcopy` and `wpaste` copy text to and from the Windows clipboard
+
 ### Desktop app
 - Shows a progress bar with the number of steps done
 - Shows how much of Ubuntu has been downloaded while the WSL environment is being created
@@ -12,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Renames the two logs to "Log of this run" and "Log history". The history opens the current run when you come from the progress page
 
 ### Fixed
+- When a linked Windows folder has moved, the installer says how to recreate the link
 - The environment details no longer list fnm's download folder as a Node.js version
 - Docker cleanup says that Docker is not installed, instead of unreachable, when only the Windows command of Docker Desktop is found
 

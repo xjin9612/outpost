@@ -20,3 +20,7 @@ fi
 install_file "$ROOT/lib/open" /usr/local/lib/outpost/open 0755
 link_file /usr/local/lib/outpost/open /usr/local/bin/open
 link_file /usr/local/lib/outpost/open /usr/local/bin/xdg-open
+for name in shot wcopy wpaste; do
+    install_file "$ROOT/lib/$name" "/usr/local/lib/outpost/$name" 0755
+    link_file "/usr/local/lib/outpost/$name" "/usr/local/bin/$name"
+done
