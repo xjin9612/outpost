@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-01
+
 ### Desktop app
 - Keeps the downloaded Ubuntu image, about 400 MB, so that new environments don't download it again. You can delete it in the settings
 - Continues an interrupted Ubuntu download, and shows the size and the percentage
@@ -58,6 +60,7 @@ First release.
 - Suggests a `.wslconfig` that suits your PC and how you use it. It never changes your existing file
 - Every operation keeps a log that you can read in the app
 
-[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/xjin9612/outpost/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/xjin9612/outpost/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/xjin9612/outpost/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/xjin9612/outpost/releases/tag/v1.0.0
